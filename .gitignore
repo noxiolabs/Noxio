@@ -149,3 +149,6 @@ Thumbs.db
 __pycache__/
 *.pyc
 *.pyo
+
+# Private planning notes (kept local)
+TASKS.md
