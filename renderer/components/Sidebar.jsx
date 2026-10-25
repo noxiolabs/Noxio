@@ -45,6 +45,11 @@ export default function Sidebar({ activeMode, onModeChange }) {
 
   return (
     <aside className="flex flex-col w-[60px] bg-canvas border-r border-stroke py-3 gap-0.5 flex-shrink-0">
+      {/* Logo mark */}
+      <div className="flex items-center justify-center mb-1.5 px-2">
+        <img src="/logo.png" alt="Noxio" className="w-8 h-8 rounded-lg object-cover" />
+      </div>
+
       {MODES.map(({ id, label, Icon, capability, alwaysDisabled }) => {
         const isDisabledByGameMode = gameModeActive;
         const notInstalled = capability && selectedCapabilities?.length > 0 && !selectedCapabilities.includes(capability);

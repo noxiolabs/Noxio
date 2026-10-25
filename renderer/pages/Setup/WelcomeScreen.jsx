@@ -19,7 +19,8 @@ const FEATURES = [
 export default function WelcomeScreen({ onNext }) {
   return (
     <div className="flex flex-col items-center justify-center h-full gap-10 text-center px-8">
-      <div className="space-y-3">
+      <div className="space-y-5">
+        <img src="/logo.png" alt="Noxio" className="w-20 h-20 rounded-2xl object-cover mx-auto" />
         <h1 className="text-6xl font-bold tracking-tight text-white">Noxio</h1>
         <p className="text-xl text-zinc-400">Your personal AI. Runs locally. No subscriptions.</p>
       </div>

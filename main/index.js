@@ -61,6 +61,7 @@ let gameModeActive = false;
  * @returns {BrowserWindow}
  */
 function createWindow() {
+  const windowIconPath = path.join(__dirname, '../assets/icon.png');
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -69,6 +70,7 @@ function createWindow() {
     backgroundColor: '#131517',
     show: false, // revealed in 'ready-to-show' to avoid white flash
     autoHideMenuBar: true,
+    icon: fs.existsSync(windowIconPath) ? windowIconPath : undefined,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,   // renderer cannot access Node APIs directly
