@@ -1,8 +1,8 @@
-# Modelfile for qwen2.5:14b — general chat, optimised for 16GB VRAM
+# Modelfile for gemma4:26b — general chat, optimised for 16GB VRAM
 # Context set to 4096 to prevent OOM. Default 32768 requires ~48GB total.
 # See CLAUDE.md for explanation.
 
-FROM qwen2.5:14b
+FROM gemma4:26b
 
 PARAMETER num_ctx 4096
 PARAMETER num_gpu 999

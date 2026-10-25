@@ -450,7 +450,7 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
 
   // ── Step: upgrade-torch-blackwell ───────────────────────────────────────
   // Upgrades PyTorch in ComfyUI's python_embeded from cu126 → cu128.
-  // Required for Blackwell (RTX 5080, sm_100) — cu126 lacks sm_100 kernels.
+  // Required for Blackwell (RTX 5080, sm_120) — cu126 lacks sm_120 kernels.
   // Idempotent (marker file prevents redundant re-downloads).
   if (hasImage) {
     const stepName = 'upgrade-torch-blackwell';

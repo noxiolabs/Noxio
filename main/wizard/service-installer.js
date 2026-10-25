@@ -312,7 +312,7 @@ async function installComfyUI(installDir, onProgress) {
  * Upgrades PyTorch inside ComfyUI's python_embeded to a CUDA 12.8 (cu128) build.
  *
  * The ComfyUI portable package ships PyTorch compiled for cu126. RTX 5080 and
- * other Blackwell (sm_100) GPUs require sm_100 kernels which are only present in
+ * other Blackwell (sm_120) GPUs require sm_120 kernels which are only present in
  * the cu128 build — cu126 throws cudaErrorNoKernelImageForDevice at runtime.
  *
  * Idempotent: a marker file is written on success so re-runs are instant.
@@ -340,7 +340,7 @@ async function upgradeTorchForBlackwell(installDir, onProgress) {
     );
   }
 
-  logger.info('service-installer: upgrading PyTorch to cu128 for Blackwell (sm_100) support');
+  logger.info('service-installer: upgrading PyTorch to cu128 for Blackwell (sm_120) support');
   onProgress(0);
 
   await new Promise((resolve, reject) => {

@@ -62,6 +62,16 @@ describe('supportsVision', () => {
   it('returns true for qwen3-vl', () => {
     expect(supportsVision('qwen3-vl:7b')).toBe(true);
   });
+
+  it('returns true for qwen3.5+ (natively multimodal)', () => {
+    expect(supportsVision('qwen3.5:9b')).toBe(true);
+    expect(supportsVision('qwen3.8:27b')).toBe(true);
+  });
+
+  it('returns false for qwen3-coder', () => {
+    expect(supportsVision('qwen3-coder:30b')).toBe(false);
+    expect(supportsThinkingToggle('qwen3-coder:30b')).toBe(false);
+  });
 });
 
 describe('groupModelsByCompany', () => {

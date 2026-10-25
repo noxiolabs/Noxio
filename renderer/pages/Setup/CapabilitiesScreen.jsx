@@ -17,13 +17,13 @@ const ALL_CAPABILITIES = [
   {
     id: 'coding',
     label: 'Code',
-    description: 'Coding-optimised model routing using qwen2.5-coder.',
+    description: 'Coding-optimised model routing using Qwen 3.5+.',
     default: true,
   },
   {
     id: 'image',
     label: 'Images',
-    description: 'Generate images with FLUX.1 or SDXL via ComfyUI.',
+    description: 'Generate images with FLUX.2 or SDXL via ComfyUI.',
     requiresImage: true,
     default: false,
   },

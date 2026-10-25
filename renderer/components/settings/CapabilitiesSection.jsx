@@ -23,13 +23,13 @@ const CAPABILITIES = [
   {
     id: 'coding',
     label: 'Code',
-    description: 'Coding-optimised model routing using qwen2.5-coder.',
+    description: 'Coding-optimised model routing using Qwen 3.5+.',
     requiresServices: ['ollama'],
   },
   {
     id: 'image',
     label: 'Images',
-    description: 'Generate images with FLUX.1 via ComfyUI. Requires ~9 GB download.',
+    description: 'Generate images with FLUX.2 via ComfyUI. Requires ~9 GB download.',
     requiresServices: ['comfyui'],
   },
   {

@@ -13,8 +13,10 @@ const MODEL_REGISTRY = [
   // ── Google ────────────────────────────────────────────────────────────────
   { pattern: /gemma4/,       family: 'gemma',    company: 'Google',    supportsThinking: 'always', supportsVision: true  },
 
-  // ── Alibaba — qwen3-vl must be checked before qwen3 ──────────────────────
+  // ── Alibaba — specific qwen3 variants must be checked before generic qwen3 ─
   { pattern: /qwen3-vl/,     family: 'qwen',     company: 'Alibaba',   supportsThinking: 'toggle', supportsVision: true  },
+  { pattern: /qwen3-coder/,  family: 'qwen',     company: 'Alibaba',   supportsThinking: false,    supportsVision: false },
+  { pattern: /qwen3\.[5-9]/, family: 'qwen',     company: 'Alibaba',   supportsThinking: 'toggle', supportsVision: true  },
   { pattern: /qwen3/,        family: 'qwen',     company: 'Alibaba',   supportsThinking: 'toggle', supportsVision: false },
 
   // ── DeepSeek — r1 must be checked before generic deepseek ─────────────────

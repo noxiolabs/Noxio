@@ -1,7 +1,7 @@
-# Modelfile for qwen2.5-coder:14b — coding tasks, optimised for 16GB VRAM
+# Modelfile for qwen3.5:9b — coding tasks, optimised for 16GB VRAM
 # Context 4096 to prevent OOM on 16GB. Increase to 8192 if using 24GB+ VRAM.
 
-FROM qwen2.5-coder:14b
+FROM qwen3.5:9b
 
 PARAMETER num_ctx 4096
 PARAMETER num_gpu 999

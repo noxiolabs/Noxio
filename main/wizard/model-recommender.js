@@ -8,14 +8,16 @@
  *
  * Recommendation table (recommended defaults per tier):
  *   Tier       Chat              Coding                  Image
- *   18GB+      gemma4:31b        qwen2.5-coder:14b       FLUX.1-dev-fp8
- *   10–18GB    gemma4:26b        qwen2.5-coder:14b       FLUX.2-klein-9b-fp8
- *   6–10GB     gemma4:e4b        qwen2.5-coder:7b        FLUX.2-klein-4b-fp8
- *   3–6GB      gemma4:e2b        qwen2.5-coder:3b        SDXL 4-bit
+ *   18GB+      gemma4:31b        qwen3.8:27b             FLUX.2-klein-9b-fp8
+ *   10–18GB    gemma4:26b        qwen3.5:9b              FLUX.2-klein-9b-fp8
+ *   6–10GB     gemma4:e4b        qwen3.5:4b              FLUX.2-klein-4b-fp8
+ *   3–6GB      gemma4:e2b        qwen3.5:2b              SDXL 4-bit
  *   <3GB       Cloud recommended Cloud recommended        Cloud recommended
  *
- * Alternatives catalog adds Qwen 2.5, Llama 3.x, Phi 4, Mistral Nemo,
- * DeepSeek, and Code Llama so users can pick across model families.
+ * Alternatives catalog adds Qwen 3.5/3.6/3.8, Qwen3-Coder, Gemma 4 12B and
+ * GPT-OSS so users can pick across model families.
+ *
+ * Refreshed 2026-10-25. Sizes are the default Ollama tag download (ollama.com/library).
  */
 
 'use strict';
@@ -32,23 +34,23 @@ const TIER_ORDER = ['18+', '10-18', '6-10', '3-6', '<3'];
 /** @type {Record<string, {chat: Object, coding: Object, image: Object}>} */
 const RECOMMENDATIONS = {
   '18+': {
-    chat:   { model: 'gemma4:31b',         label: 'Gemma 4 31B',         company: 'Google',    sizeGB: 19.0 },
-    coding: { model: 'qwen2.5-coder:14b',  label: 'Qwen 2.5 Coder 14B', company: 'Alibaba',   sizeGB: 8.5  },
-    image:  { model: 'FLUX.1-dev-fp8',     label: 'FLUX.1 Dev FP8',      company: 'BFL',       sizeGB: 17.0 },
+    chat:   { model: 'gemma4:31b',            label: 'Gemma 4 31B',            company: 'Google',  sizeGB: 19.0 },
+    coding: { model: 'qwen3.8:27b',           label: 'Qwen 3.8 27B',           company: 'Alibaba', sizeGB: 18.0 },
+    image:  { model: 'FLUX.2-klein-9b-fp8',   label: 'FLUX.2 Klein 9B FP8',   company: 'BFL',     sizeGB: 9.0,  gated: true },
   },
   '10-18': {
     chat:   { model: 'gemma4:26b',            label: 'Gemma 4 26B',            company: 'Google',  sizeGB: 16.0 },
-    coding: { model: 'qwen2.5-coder:14b',     label: 'Qwen 2.5 Coder 14B',    company: 'Alibaba', sizeGB: 8.5  },
+    coding: { model: 'qwen3.5:9b',            label: 'Qwen 3.5 9B',            company: 'Alibaba', sizeGB: 6.6  },
     image:  { model: 'FLUX.2-klein-9b-fp8',   label: 'FLUX.2 Klein 9B FP8',   company: 'BFL',     sizeGB: 9.0,  gated: true },
   },
   '6-10': {
-    chat:   { model: 'gemma4:e4b',            label: 'Gemma 4 E4B',            company: 'Google',  sizeGB: 3.0  },
-    coding: { model: 'qwen2.5-coder:7b',      label: 'Qwen 2.5 Coder 7B',     company: 'Alibaba', sizeGB: 4.5  },
+    chat:   { model: 'gemma4:e4b',            label: 'Gemma 4 E4B',            company: 'Google',  sizeGB: 6.6  },
+    coding: { model: 'qwen3.5:4b',            label: 'Qwen 3.5 4B',            company: 'Alibaba', sizeGB: 3.3  },
     image:  { model: 'FLUX.2-klein-4b-fp8',   label: 'FLUX.2 Klein 4B FP8',   company: 'BFL',     sizeGB: 4.0 },
   },
   '3-6': {
-    chat:   { model: 'gemma4:e2b',         label: 'Gemma 4 E2B',         company: 'Google',    sizeGB: 1.5  },
-    coding: { model: 'qwen2.5-coder:3b',   label: 'Qwen 2.5 Coder 3B',  company: 'Alibaba',   sizeGB: 2.0  },
+    chat:   { model: 'gemma4:e2b',         label: 'Gemma 4 E2B',         company: 'Google',    sizeGB: 4.6  },
+    coding: { model: 'qwen3.5:2b',         label: 'Qwen 3.5 2B',         company: 'Alibaba',   sizeGB: 1.9  },
     image:  { model: 'SDXL-4bit',          label: 'SDXL 4-bit',           company: 'Stability', sizeGB: 3.5  },
   },
   '<3': {
@@ -85,12 +87,20 @@ const ALTERNATIVES_CATALOG = {
       notes: '256K context · vision · reasoning',
     },
     {
-      model: 'qwen2.5:32b',
-      label: 'Qwen 2.5 32B',
+      model: 'qwen3.8:27b',
+      label: 'Qwen 3.8 27B',
       company: 'Alibaba',
-      sizeGB: 20.0,
+      sizeGB: 18.0,
       minTier: '18+',
-      notes: 'Strong multilingual · long context',
+      notes: '256K context · vision · thinking toggle',
+    },
+    {
+      model: 'qwen3.6:35b',
+      label: 'Qwen 3.6 35B (MoE)',
+      company: 'Alibaba',
+      sizeGB: 24.0,
+      minTier: '18+',
+      notes: '256K context · vision · 3B active params',
     },
 
     // ── 10–18GB tier ──────────────────────────────────────────────────────────
@@ -100,31 +110,31 @@ const ALTERNATIVES_CATALOG = {
       company: 'Google',
       sizeGB: 16.0,
       minTier: '10-18',
-      notes: '128K context · vision · 4B active params',
+      notes: '256K context · vision · 4B active params',
     },
     {
-      model: 'qwen2.5:14b',
-      label: 'Qwen 2.5 14B',
+      model: 'gpt-oss:20b',
+      label: 'GPT-OSS 20B (MoE)',
+      company: 'OpenAI',
+      sizeGB: 14.0,
+      minTier: '10-18',
+      notes: '128K context · strong reasoning',
+    },
+    {
+      model: 'gemma4:12b',
+      label: 'Gemma 4 12B',
+      company: 'Google',
+      sizeGB: 7.7,
+      minTier: '10-18',
+      notes: '256K context · vision · fast',
+    },
+    {
+      model: 'qwen3.5:9b',
+      label: 'Qwen 3.5 9B',
       company: 'Alibaba',
-      sizeGB: 8.5,
+      sizeGB: 6.6,
       minTier: '10-18',
-      notes: 'Strong reasoning · multilingual',
-    },
-    {
-      model: 'phi4',
-      label: 'Phi 4 14B',
-      company: 'Microsoft',
-      sizeGB: 9.1,
-      minTier: '10-18',
-      notes: 'Strong reasoning',
-    },
-    {
-      model: 'mistral-nemo',
-      label: 'Mistral Nemo 12B',
-      company: 'Mistral AI',
-      sizeGB: 7.1,
-      minTier: '10-18',
-      notes: 'Fast · multilingual',
+      notes: '256K context · vision · thinking toggle',
     },
 
     // ── 6–10GB tier ───────────────────────────────────────────────────────────
@@ -132,33 +142,17 @@ const ALTERNATIVES_CATALOG = {
       model: 'gemma4:e4b',
       label: 'Gemma 4 E4B',
       company: 'Google',
-      sizeGB: 3.0,
+      sizeGB: 6.6,
       minTier: '6-10',
       notes: '128K context · vision · edge-optimised',
     },
     {
-      model: 'qwen2.5:7b',
-      label: 'Qwen 2.5 7B',
+      model: 'qwen3.5:4b',
+      label: 'Qwen 3.5 4B',
       company: 'Alibaba',
-      sizeGB: 4.5,
+      sizeGB: 3.3,
       minTier: '6-10',
-      notes: 'Well-rounded · fast',
-    },
-    {
-      model: 'mistral:7b',
-      label: 'Mistral 7B',
-      company: 'Mistral AI',
-      sizeGB: 4.1,
-      minTier: '6-10',
-      notes: 'Fast · well-rounded',
-    },
-    {
-      model: 'llama3.1:8b',
-      label: 'Llama 3.1 8B',
-      company: 'Meta',
-      sizeGB: 4.9,
-      minTier: '6-10',
-      notes: '128K context',
+      notes: '256K context · vision · thinking toggle',
     },
 
     // ── 3–6GB tier ────────────────────────────────────────────────────────────
@@ -166,45 +160,53 @@ const ALTERNATIVES_CATALOG = {
       model: 'gemma4:e2b',
       label: 'Gemma 4 E2B',
       company: 'Google',
-      sizeGB: 1.5,
+      sizeGB: 4.6,
       minTier: '3-6',
       notes: '128K context · vision · ultra-compact',
     },
     {
-      model: 'qwen2.5:3b',
-      label: 'Qwen 2.5 3B',
+      model: 'qwen3.5:2b',
+      label: 'Qwen 3.5 2B',
       company: 'Alibaba',
-      sizeGB: 2.0,
+      sizeGB: 1.9,
       minTier: '3-6',
       notes: 'Fast · capable for its size',
     },
     {
-      model: 'phi4-mini',
-      label: 'Phi 4 Mini 3.8B',
-      company: 'Microsoft',
-      sizeGB: 2.5,
+      model: 'qwen3.5:0.8b',
+      label: 'Qwen 3.5 0.8B',
+      company: 'Alibaba',
+      sizeGB: 1.2,
       minTier: '3-6',
-      notes: 'Strong reasoning for its size',
-    },
-    {
-      model: 'llama3.2:3b',
-      label: 'Llama 3.2 3B',
-      company: 'Meta',
-      sizeGB: 2.0,
-      minTier: '3-6',
-      notes: '128K context',
+      notes: 'Tiny · very fast',
     },
   ],
 
   coding: [
     // ── 18GB+ tier ────────────────────────────────────────────────────────────
     {
-      model: 'qwen2.5-coder:32b',
-      label: 'Qwen 2.5 Coder 32B',
+      model: 'qwen3.8:27b',
+      label: 'Qwen 3.8 27B',
       company: 'Alibaba',
-      sizeGB: 20.0,
+      sizeGB: 18.0,
       minTier: '18+',
-      notes: 'Best-in-class coding',
+      notes: 'Best local coding · agentic · 256K context',
+    },
+    {
+      model: 'qwen3-coder:30b',
+      label: 'Qwen3 Coder 30B (MoE)',
+      company: 'Alibaba',
+      sizeGB: 19.0,
+      minTier: '18+',
+      notes: 'Specialized coding model · 3B active params',
+    },
+    {
+      model: 'qwen3.6:35b',
+      label: 'Qwen 3.6 35B (MoE)',
+      company: 'Alibaba',
+      sizeGB: 24.0,
+      minTier: '18+',
+      notes: 'Agentic coding · 3B active params',
     },
     {
       model: 'gemma4:31b',
@@ -214,83 +216,75 @@ const ALTERNATIVES_CATALOG = {
       minTier: '18+',
       notes: '256K context · strong at reasoning + code',
     },
-    {
-      model: 'deepseek-r1:14b',
-      label: 'DeepSeek R1 14B',
-      company: 'DeepSeek',
-      sizeGB: 9.0,
-      minTier: '18+',
-      notes: 'Strong reasoning + code',
-    },
 
     // ── 10–18GB tier ──────────────────────────────────────────────────────────
+    {
+      model: 'qwen3.5:9b',
+      label: 'Qwen 3.5 9B',
+      company: 'Alibaba',
+      sizeGB: 6.6,
+      minTier: '10-18',
+      notes: '256K context · thinking toggle',
+    },
     {
       model: 'gemma4:26b',
       label: 'Gemma 4 26B (MoE)',
       company: 'Google',
       sizeGB: 16.0,
       minTier: '10-18',
-      notes: '128K context · vision · agentic workflows',
+      notes: '256K context · vision · agentic workflows',
     },
     {
-      model: 'deepseek-coder-v2:16b',
-      label: 'DeepSeek Coder V2 16B',
-      company: 'DeepSeek',
-      sizeGB: 9.1,
+      model: 'gpt-oss:20b',
+      label: 'GPT-OSS 20B (MoE)',
+      company: 'OpenAI',
+      sizeGB: 14.0,
       minTier: '10-18',
-      notes: 'Specialized coding model',
+      notes: 'Strong at code + reasoning',
     },
     {
-      model: 'phi4',
-      label: 'Phi 4 14B',
-      company: 'Microsoft',
-      sizeGB: 9.1,
+      model: 'gemma4:12b',
+      label: 'Gemma 4 12B',
+      company: 'Google',
+      sizeGB: 7.7,
       minTier: '10-18',
-      notes: 'Strong at code + math',
+      notes: '256K context · fast',
     },
 
     // ── 6–10GB tier ───────────────────────────────────────────────────────────
     {
+      model: 'qwen3.5:4b',
+      label: 'Qwen 3.5 4B',
+      company: 'Alibaba',
+      sizeGB: 3.3,
+      minTier: '6-10',
+      notes: 'Solid code for its size',
+    },
+    {
       model: 'gemma4:e4b',
       label: 'Gemma 4 E4B',
       company: 'Google',
-      sizeGB: 3.0,
+      sizeGB: 6.6,
       minTier: '6-10',
       notes: '128K context · vision · edge-optimised',
-    },
-    {
-      model: 'codellama:13b',
-      label: 'Code Llama 13B',
-      company: 'Meta',
-      sizeGB: 7.4,
-      minTier: '6-10',
-      notes: "Meta's dedicated coding model",
     },
 
     // ── 3–6GB tier ────────────────────────────────────────────────────────────
     {
+      model: 'qwen3.5:2b',
+      label: 'Qwen 3.5 2B',
+      company: 'Alibaba',
+      sizeGB: 1.9,
+      minTier: '3-6',
+      notes: 'Fast · capable for its size',
+    },
+    {
       model: 'gemma4:e2b',
       label: 'Gemma 4 E2B',
       company: 'Google',
-      sizeGB: 1.5,
+      sizeGB: 4.6,
       minTier: '3-6',
       notes: '128K context · vision · ultra-compact',
-    },
-    {
-      model: 'phi4-mini',
-      label: 'Phi 4 Mini 3.8B',
-      company: 'Microsoft',
-      sizeGB: 2.5,
-      minTier: '3-6',
-      notes: 'Solid code for its size',
-    },
-    {
-      model: 'llama3.2:3b',
-      label: 'Llama 3.2 3B',
-      company: 'Meta',
-      sizeGB: 2.0,
-      minTier: '3-6',
-      notes: '128K context',
     },
   ],
 

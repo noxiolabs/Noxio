@@ -160,11 +160,13 @@ On 16GB VRAM (RTX 5080), only one major workload at a time.
 
 | Usable VRAM | Chat | Coding | Image |
 |---|---|---|---|
-| 18GB+ | qwen2.5:32b | qwen2.5-coder:14b | FLUX.1-dev-fp8 |
-| 10–18GB | qwen2.5:14b | qwen2.5-coder:14b | FLUX.1-schnell-fp8 |
-| 6–10GB | qwen2.5:7b | qwen2.5-coder:7b | SDXL-lightning |
-| 3–6GB | qwen2.5:3b | qwen2.5-coder:3b | SDXL 4-bit |
+| 18GB+ | gemma4:31b | qwen3.8:27b | FLUX.2-klein-9b-fp8 |
+| 10–18GB | gemma4:26b | qwen3.5:9b | FLUX.2-klein-9b-fp8 |
+| 6–10GB | gemma4:e4b | qwen3.5:4b | FLUX.2-klein-4b-fp8 |
+| 3–6GB | gemma4:e2b | qwen3.5:2b | SDXL 4-bit |
 | <3GB | Cloud API recommended | Cloud API recommended | Cloud API recommended |
+
+_Refreshed 2026-10-25 — `main/wizard/model-recommender.js` is the source of truth; keep this table in sync._
 
 RTX 5080: 16GB VRAM, display consumes ~989MiB → ~15GB usable → effective tier: 10–18GB.
 
@@ -241,8 +243,8 @@ Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `style`
 
 ## Key Technical Facts (Critical — Don't Repeat These Mistakes)
 
-**RTX 5080 / Blackwell (sm_100):**
-- Most pre-2025 Docker/CUDA images don't include sm_100 kernels — will fail silently
+**RTX 5080 / Blackwell (sm_120):**
+- Most pre-2025 Docker/CUDA images don't include sm_120 kernels — will fail silently
 - Do NOT use secondary GPU (GTX 1650 Super) for display — causes PCIe frame copy, kills gaming FPS
 
 **Ollama configuration:**
@@ -397,7 +399,7 @@ All installed with `pip install --upgrade`.
 
 | Component | Specification |
 |---|---|
-| GPU | NVIDIA RTX 5080 16GB (Blackwell sm_100) |
+| GPU | NVIDIA RTX 5080 16GB (Blackwell sm_120) |
 | RAM | 32GB DDR5 7200MHz |
 | CPU | AMD Ryzen 9 9950X3D |
 | Storage | 2× SSD (C: system, E: AI workload) |
