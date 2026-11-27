@@ -1,0 +1,13 @@
+{
+  "name": "@noxio/core",
+  "version": "0.1.0-alpha",
+  "private": true,
+  "description": "Noxio's runtime: services, process management, installers and the local API. Plain Node, no Electron.",
+  "license": "AGPL-3.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p .",
+    "watch": "tsc -p . --watch --preserveWatchOutput"
+  }
+}

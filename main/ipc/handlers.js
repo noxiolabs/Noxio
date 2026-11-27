@@ -35,21 +35,21 @@ const { ipcMain, app, dialog } = require('electron');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const logger = require('../utils/logger');
-const { detectHardware } = require('../infrastructure/detector');
-const processManager = require('../infrastructure/process-manager');
-const ollama = require('../services/ollama');
-const { isOllamaInstalled, installOllama, getOllamaVersion, getLatestOllamaVersion } = require('../wizard/ollama-installer');
-const orchestrator = require('../infrastructure/orchestrator');
-const whisper      = require('../services/whisper');
-const kokoro       = require('../services/kokoro');
-const webSearch    = require('../services/web-search');
-const openaiCompat = require('../services/openai-compat');
-const { scanHardware } = require('../wizard/hardware-scan');
-const { recommend, getAlternatives } = require('../wizard/model-recommender');
-const { runInstallation } = require('../infrastructure/installer');
-const { downloadImageCheckpoint } = require('../wizard/service-installer');
-const manifest = require('../infrastructure/manifest');
+const logger = require('../../packages/core/dist/utils/logger');
+const { detectHardware } = require('../../packages/core/dist/infrastructure/detector');
+const processManager = require('../../packages/core/dist/infrastructure/process-manager');
+const ollama = require('../../packages/core/dist/services/ollama');
+const { isOllamaInstalled, installOllama, getOllamaVersion, getLatestOllamaVersion } = require('../../packages/core/dist/wizard/ollama-installer');
+const orchestrator = require('../../packages/core/dist/infrastructure/orchestrator');
+const whisper      = require('../../packages/core/dist/services/whisper');
+const kokoro       = require('../../packages/core/dist/services/kokoro');
+const webSearch    = require('../../packages/core/dist/services/web-search');
+const openaiCompat = require('../../packages/core/dist/services/openai-compat');
+const { scanHardware } = require('../../packages/core/dist/wizard/hardware-scan');
+const { recommend, getAlternatives } = require('../../packages/core/dist/wizard/model-recommender');
+const { runInstallation } = require('../../packages/core/dist/infrastructure/installer');
+const { downloadImageCheckpoint } = require('../../packages/core/dist/wizard/service-installer');
+const manifest = require('../../packages/core/dist/infrastructure/manifest');
 
 // electron-store — persists settings across app restarts
 const Store = require('electron-store');
@@ -63,6 +63,11 @@ const store = new Store({ name: 'noxio-settings' });
  * @param {{ toggleGameMode: () => Promise<void>, getGameModeActive: () => boolean }} [gameModeApi]
  */
 function registerHandlers(mainWindow, gameModeApi = {}) {
+  /** Per-request output channel for core functions: forwards to the renderer while the window lives. */
+  const toWindow = (channel, ...args) => {
+    if (!mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args);
+  };
+
   // ─── Hardware & Service Info ─────────────────────────────────────────────
 
   /**
@@ -111,7 +116,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
       return;
     }
     try {
-      await orchestrator.switchMode(targetMode, currentMode ?? 'chat', mainWindow);
+      await orchestrator.switchMode(targetMode, currentMode ?? 'chat');
     } catch (err) {
       // switchMode is already non-fatal internally, but guard here as a final safety net
       logger.error(`IPC: switch-mode failed — ${err.message}\n${err.stack}`);
@@ -237,7 +242,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
         models: config.models,
         installDir: config.installDir,
         installedServices,
-        mainWindow,
+        emit: toWindow,
       });
     } catch (err) {
       logger.error(`IPC: start-installation failed — ${err.message}\n${err.stack}`);
@@ -272,7 +277,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
         models,
         installDir,
         installedServices,
-        mainWindow,
+        emit: toWindow,
       });
 
       if (result.success) {
@@ -561,9 +566,9 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
       }
 
       if (provider === 'custom') {
-        await openaiCompat.generateStream(model, messages, mainWindow, { systemPrompt }, customEndpoint);
+        await openaiCompat.generateStream(model, messages, toWindow, { systemPrompt }, customEndpoint);
       } else {
-        await ollama.generateStream(model, messages, mainWindow, { systemPrompt, contextWindow, think: thinkingMode, images });
+        await ollama.generateStream(model, messages, toWindow, { systemPrompt, contextWindow, think: thinkingMode, images });
       }
     } catch (err) {
       logger.error(`IPC: send-chat-message error — ${err.message}\n${err.stack}`);

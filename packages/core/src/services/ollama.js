@@ -234,11 +234,11 @@ async function deleteModel(name) {
  *
  * @param {string} model - Model name e.g. 'qwen2.5:14b'
  * @param {Array<{role: string, content: string}>} messages - Conversation history
- * @param {import('electron').BrowserWindow} win - Window to send IPC events to
+ * @param {(channel: string, ...args: any[]) => void} [emit] - Receives stream-token, stream-thinking, stream-error and stream-complete
  * @param {{systemPrompt?: string, contextWindow?: number}} options - Chat settings
  * @returns {Promise<void>}
  */
-async function generateStream(model, messages, win, options = {}) {
+async function generateStream(model, messages, emit = () => {}, options = {}) {
   // Abort any in-flight stream
   if (_currentController) {
     _currentController.abort();
@@ -296,9 +296,7 @@ async function generateStream(model, messages, win, options = {}) {
     function sendComplete() {
       if (completeSent) return;
       completeSent = true;
-      if (win && !win.isDestroyed()) {
-        win.webContents.send('stream-complete');
-      }
+      emit('stream-complete');
       _currentController = null;
     }
 
@@ -331,7 +329,7 @@ async function generateStream(model, messages, win, options = {}) {
             if (parsed.error) msg = parsed.error;
           } catch (_) { /* keep default */ }
           logger.error(`ollama: generateStream HTTP ${res.statusCode} — ${msg}`);
-          if (win && !win.isDestroyed()) win.webContents.send('stream-error', msg);
+          emit('stream-error', msg);
           sendComplete();
           resolve();
         });
@@ -359,22 +357,18 @@ async function generateStream(model, messages, win, options = {}) {
             if (obj.error) {
               fatalError = true;
               logger.error(`ollama: generateStream stream error — ${obj.error}`);
-              if (win && !win.isDestroyed()) win.webContents.send('stream-error', obj.error);
+              emit('stream-error', obj.error);
               sendComplete();
               resolve();
               break;
             }
 
             if (obj.message?.thinking) {
-              if (win && !win.isDestroyed()) {
-                win.webContents.send('stream-thinking', obj.message.thinking);
-              }
+              emit('stream-thinking', obj.message.thinking);
             }
 
             if (obj.message?.content) {
-              if (win && !win.isDestroyed()) {
-                win.webContents.send('stream-token', obj.message.content);
-              }
+              emit('stream-token', obj.message.content);
             }
 
             if (obj.done === true) {

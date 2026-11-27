@@ -22,20 +22,24 @@ const { app, BrowserWindow, Menu, Tray, nativeImage, shell } = require('electron
 const path = require('path');
 const fs = require('fs');
 const { registerHandlers } = require('./ipc/handlers');
-const processManager = require('./infrastructure/process-manager');
-const healthChecker = require('./infrastructure/health-checker');
-const orchestrator = require('./infrastructure/orchestrator');
-const { detectHardware } = require('./infrastructure/detector');
-const manifest = require('./infrastructure/manifest');
-const ollama = require('./services/ollama');
-const comfyui = require('./services/comfyui');
-const { createImageQueue } = require('./api/image-queue');
-const { createImageApiServer } = require('./api/image-api-server');
-const logger = require('./utils/logger');
+const processManager = require('../packages/core/dist/infrastructure/process-manager');
+const healthChecker = require('../packages/core/dist/infrastructure/health-checker');
+const orchestrator = require('../packages/core/dist/infrastructure/orchestrator');
+const { detectHardware } = require('../packages/core/dist/infrastructure/detector');
+const manifest = require('../packages/core/dist/infrastructure/manifest');
+const ollama = require('../packages/core/dist/services/ollama');
+const comfyui = require('../packages/core/dist/services/comfyui');
+const { createImageQueue } = require('../packages/core/dist/api/image-queue');
+const { createImageApiServer } = require('../packages/core/dist/api/image-api-server');
+const logger = require('../packages/core/dist/utils/logger');
+const { events, setSettingsStore } = require('../packages/core/dist');
 
 // electron-store — read setup state and persisted service paths at startup
 const Store = require('electron-store');
 const store = new Store({ name: 'noxio-settings' });
+
+// The core reads and writes settings through this store (it has no storage of its own).
+setSettingsStore(store);
 
 // Initialise the install manifest immediately after the store is created.
 // This ensures the 'manifest' key exists before any service or IPC handler
@@ -132,8 +136,11 @@ function createWindow() {
  * @param {BrowserWindow} win
  */
 async function startBackgroundServices(win) {
-  // Wire process manager to the window so it can push status events
-  processManager.init(win);
+  // Forward every core bus event (service-status, vram-update, mode-ready) to the renderer
+  events.onAny((channel, payload) => {
+    if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
+  });
+  processManager.init();
 
   // Load persisted service paths and installed flags so process-manager uses correct executables
   const servicePaths = store.get('settings.servicePaths', {});
@@ -152,7 +159,7 @@ async function startBackgroundServices(win) {
   });
 
   // Start health polling — runs every 5s, emits service-status + vram-update
-  healthChecker.startPolling(win);
+  healthChecker.startPolling();
 
   // Run hardware detection. The result is returned by the get-hardware-info IPC handler
   // on demand — we run it here eagerly so the first IPC call is instant.

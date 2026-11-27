@@ -3,7 +3,7 @@
  * @description Spawns, monitors, restarts, and gracefully shuts down all 4 background
  * services (Ollama, ComfyUI, Whisper, Kokoro). Tracks PIDs, handles unexpected
  * crashes with exponential backoff restarts, and emits service-status events to the
- * renderer via the BrowserWindow reference.
+ * core event bus (see kernel/events).
  *
  * All service spawning in Noxio must go through this module — never spawn services
  * directly from IPC handlers or service wrapper modules.
@@ -18,9 +18,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const logger = require('../utils/logger');
-
-/** @type {import('electron').BrowserWindow|null} */
-let _win = null;
+const { events } = require('../kernel/events');
 
 /**
  * Service executable paths persisted from a previous install.
@@ -67,16 +65,16 @@ const SERVICE_CONFIG = {
   whisper: {
     executable: null,
     // Absolute path so the Python executable finds the script regardless of cwd
-    args: [path.join(__dirname, '..', 'scripts', 'whisper_server.py'), '--port', '10300'],
-    cwd: path.join(__dirname, '..', 'scripts'),
+    args: [path.join(__dirname, '..', '..', 'scripts', 'whisper_server.py'), '--port', '10300'],
+    cwd: path.join(__dirname, '..', '..', 'scripts'),
     env: {},
     maxRestarts: 5,
     restartDelayBaseMs: 1000,
   },
   kokoro: {
     executable: null,
-    args: [path.join(__dirname, '..', 'scripts', 'kokoro_server.py'), '--port', '8880'],
-    cwd: path.join(__dirname, '..', 'scripts'),
+    args: [path.join(__dirname, '..', '..', 'scripts', 'kokoro_server.py'), '--port', '8880'],
+    cwd: path.join(__dirname, '..', '..', 'scripts'),
     env: {},
     maxRestarts: 5,
     restartDelayBaseMs: 1000,
@@ -122,9 +120,7 @@ const _adopted = {};
 function emitStatus(name, status, pid = null) {
   serviceStates[name].status = status;
   serviceStates[name].pid = pid;
-  if (_win && !_win.isDestroyed()) {
-    _win.webContents.send('service-status', { service: name, status, pid });
-  }
+  events.emit('service-status', { service: name, status, pid });
   logger.info(`process-manager: [${name}] status → ${status}${pid ? ` (pid ${pid})` : ''}`);
 }
 
@@ -187,12 +183,10 @@ async function resolvePythonPath() {
 }
 
 /**
- * Initialises the process manager with a BrowserWindow reference so it can push
- * service-status events to the renderer. Must be called once after window creation.
- * @param {import('electron').BrowserWindow} win
+ * Initialises the process manager. Status changes are published on the core
+ * event bus ('service-status'); hosts subscribe there instead of passing a window.
  */
-function init(win) {
-  _win = win;
+function init() {
   logger.info('process-manager: initialised');
 }
 
@@ -297,14 +291,12 @@ function spawnService(name) {
           `process-manager: [${name}] crashed ${restartCount} times — max retries exceeded`
         );
         emitStatus(name, 'crashed');
-        if (_win && !_win.isDestroyed()) {
-          _win.webContents.send('service-status', {
-            service: name,
-            status: 'crashed',
-            pid: null,
-            maxRetriesExceeded: true,
-          });
-        }
+        events.emit('service-status', {
+          service: name,
+          status: 'crashed',
+          pid: null,
+          maxRetriesExceeded: true,
+        });
         return;
       }
 

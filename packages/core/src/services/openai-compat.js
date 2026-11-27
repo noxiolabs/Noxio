@@ -12,12 +12,12 @@ let _abortController = null;
  *
  * @param {string} model
  * @param {Array<{role: string, content: string}>} messages
- * @param {import('electron').BrowserWindow} win
+ * @param {(channel: string, ...args: any[]) => void} [emit] - Receives stream-token and stream-complete
  * @param {{systemPrompt?: string}} options
  * @param {string} baseUrl - e.g. 'http://localhost:1234'
  * @returns {Promise<void>}
  */
-async function generateStream(model, messages, win, options = {}, baseUrl = 'http://localhost:1234') {
+async function generateStream(model, messages, emit = () => {}, options = {}, baseUrl = 'http://localhost:1234') {
   if (_abortController) {
     _abortController.abort();
   }
@@ -33,7 +33,7 @@ async function generateStream(model, messages, win, options = {}, baseUrl = 'htt
   function sendComplete() {
     if (completeSent) return;
     completeSent = true;
-    if (win && !win.isDestroyed()) win.webContents.send('stream-complete');
+    emit('stream-complete');
     _abortController = null;
   }
 
@@ -68,9 +68,7 @@ async function generateStream(model, messages, win, options = {}, baseUrl = 'htt
         try {
           const obj = JSON.parse(trimmed.slice(6));
           const content = obj.choices?.[0]?.delta?.content;
-          if (content && win && !win.isDestroyed()) {
-            win.webContents.send('stream-token', content);
-          }
+          if (content) emit('stream-token', content);
         } catch (_) { /* skip malformed lines */ }
       }
     }

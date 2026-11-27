@@ -17,7 +17,7 @@ describe('web-search', () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    webSearch = await import('../main/services/web-search.js');
+    webSearch = await import('../packages/core/dist/services/web-search.js');
   });
 
   afterEach(() => {
@@ -112,7 +112,7 @@ describe('checkHealth', () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    webSearch = await import('../main/services/web-search.js');
+    webSearch = await import('../packages/core/dist/services/web-search.js');
   });
 
   afterEach(() => {
@@ -146,7 +146,7 @@ describe('search-web IPC handler (service integration)', () => {
 
   beforeEach(async () => {
     vi.resetModules();
-    webSearch = await import('../main/services/web-search.js');
+    webSearch = await import('../packages/core/dist/services/web-search.js');
   });
 
   afterEach(() => {

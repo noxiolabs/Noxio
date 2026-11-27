@@ -17,6 +17,7 @@ const { execFile } = require('child_process');
 const path = require('path');
 const logger = require('../utils/logger');
 const processManager = require('./process-manager');
+const { events } = require('../kernel/events');
 
 /** Poll interval in milliseconds */
 const POLL_INTERVAL_MS = 5000;
@@ -35,8 +36,6 @@ const SERVICE_ENDPOINTS = {
   kokoro:  'http://127.0.0.1:8880/health',
 };
 
-/** @type {import('electron').BrowserWindow|null} */
-let _win = null;
 
 /** @type {NodeJS.Timeout|null} */
 let _pollTimer = null;
@@ -147,12 +146,10 @@ function pollVram() {
             row.usedMB + row.freeMB > best.usedMB + best.freeMB ? row : best
           );
 
-          if (_win && !_win.isDestroyed()) {
-            _win.webContents.send('vram-update', {
-              usedGB: parseFloat((primary.usedMB / 1024).toFixed(2)),
-              availableGB: parseFloat((primary.freeMB / 1024).toFixed(2)),
-            });
-          }
+          events.emit('vram-update', {
+            usedGB: parseFloat((primary.usedMB / 1024).toFixed(2)),
+            availableGB: parseFloat((primary.freeMB / 1024).toFixed(2)),
+          });
         } catch (parseErr) {
           logger.warn(`health-checker: VRAM parse error — ${parseErr.message}`);
         }
@@ -177,9 +174,7 @@ async function runPollCycle() {
         if (status !== _lastKnownStatus[name]) {
           _lastKnownStatus[name] = status;
           const pid = processManager.getServiceStates()[name].pid;
-          if (_win && !_win.isDestroyed()) {
-            _win.webContents.send('service-status', { service: name, status, pid });
-          }
+          events.emit('service-status', { service: name, status, pid });
           logger.info(`health-checker: [${name}] health transition → ${status}`);
         }
       } catch (err) {
@@ -193,15 +188,13 @@ async function runPollCycle() {
 
 /**
  * Starts the health polling loop. Idempotent — returns early if already polling.
- * @param {import('electron').BrowserWindow} win
  */
-function startPolling(win) {
+function startPolling() {
   if (_pollTimer) {
     logger.info('health-checker: already polling — skipping startPolling()');
     return;
   }
 
-  _win = win;
   logger.info('health-checker: starting poll loop (interval 5s)');
 
   // Run immediately on start, then on interval

@@ -11,7 +11,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
-import { scanHardware } from '../main/wizard/hardware-scan';
+import { scanHardware } from '../packages/core/dist/wizard/hardware-scan';
 
 describe('scanHardware()', () => {
   it('returns a WizardHardware object with the required shape', async () => {
@@ -66,7 +66,7 @@ describe('scanHardware()', () => {
 describe('scanHardware() — detectHardware failure fallback', () => {
   it('returns a valid WizardHardware object when detectHardware throws', async () => {
     // Force detectHardware to throw by mocking the detector module
-    const detector = await import('../main/infrastructure/detector');
+    const detector = await import('../packages/core/dist/infrastructure/detector');
     const spy = vi.spyOn(detector, 'detectHardware').mockRejectedValueOnce(
       new Error('nvidia-smi not found')
     );

@@ -75,26 +75,32 @@ Cloud support will be re-evaluated for v0.2. When re-added: local-first, privacy
 ## Repository Structure
 
 ```
-main/
-  index.js                    # Electron entry, BrowserWindow, loads preload.js
+packages/core/                # @noxio/core — the runtime. Plain Node, NO Electron imports.
+  src/                        # JS + TypeScript (allowJs); built by `npm run build:core` → dist/
+    index.ts                  # Public entry: kernel exports
+    kernel/
+      events.ts               # Event bus (service-status, vram-update, mode-ready) + Emit type
+      settings.ts             # Settings store injected by the host (setSettingsStore/getSettings)
+    infrastructure/
+      detector.js             # GPU/VRAM/RAM/OS/driver detection
+      installer.js            # Silent install orchestration (progress via an emit callback)
+      process-manager.js      # Start/stop/monitor all background services
+      orchestrator.js         # VRAM-aware mode switching
+      health-checker.js       # Polls service endpoints, publishes status on the bus
+      manifest.js             # Install-state manifest in the settings store
+    services/                 # ollama, comfyui, whisper, kokoro, openai-compat, web-search
+    wizard/                   # hardware-scan, model-recommender, model-downloader, installers
+    api/                      # Local OpenAI-compatible image API (port 11200) + job queue
+    utils/logger.js
+  scripts/                    # whisper_server.py, kokoro_server.py (spawned by process-manager)
+
+main/                         # The Electron app — a client of the core
+  index.js                    # Electron entry: window, tray; injects electron-store into the core
+                              # and forwards every core bus event to the renderer
   preload.js                  # contextBridge security bridge → window.electronAPI
-  infrastructure/
-    detector.js               # GPU/VRAM/RAM/OS/driver detection
-    installer.js              # Silent install orchestration
-    process-manager.js        # Start/stop/monitor all background services
-    orchestrator.js           # VRAM-aware mode switching
-    health-checker.js         # Polls service endpoints, emits status to renderer
-  services/
-    ollama.js                 # Ollama: pull, list, create, run, stop
-    comfyui.js                # ComfyUI image gen API wrapper
-    whisper.js                # faster-whisper transcription wrapper
-    kokoro.js                 # Kokoro TTS wrapper
-  wizard/
-    hardware-scan.js          # Wraps detector.js, returns capability object
-    model-recommender.js      # VRAM-aware model recommendations
-    model-downloader.js       # Ollama model pulls with progress events
   ipc/
-    handlers.js               # ALL IPC channel definitions
+    handlers.js               # ALL IPC channel definitions; passes per-request `emit`
+                              # callbacks (chat tokens, install progress) to core functions
 
 renderer/
   store/
@@ -132,6 +138,8 @@ Never blur these boundaries.
 
 **Rule:** All service management in main process. React UI only makes IPC calls. Non-negotiable.
 
+**Core rule:** `packages/core` never imports `electron` or `electron-store`, and never holds a window. Status that any client may want goes on the bus (`events.emit`); per-request output takes an `emit(channel, ...args)` callback from the caller; settings go through `getSettings()`. `tests/core-kernel.test.js` fails if a core module stops loading in plain Node. The app requires the core from `packages/core/dist`, so the core is built before `dev`, `build` and `test` (the npm scripts do this).
+
 ---
 
 ## IPC Channels
@@ -166,7 +174,7 @@ On 16GB VRAM (RTX 5080), only one major workload at a time.
 | 3–6GB | gemma4:e2b | qwen3.5:2b | SDXL 4-bit |
 | <3GB | Cloud API recommended | Cloud API recommended | Cloud API recommended |
 
-_Refreshed 2026-10-25 — `main/wizard/model-recommender.js` is the source of truth; keep this table in sync._
+_Refreshed 2026-10-25 — `packages/core/src/wizard/model-recommender.js` is the source of truth; keep this table in sync._
 
 RTX 5080: 16GB VRAM, display consumes ~989MiB → ~15GB usable → effective tier: 10–18GB.
 
@@ -233,11 +241,12 @@ Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `style`
 
 | Command | Purpose |
 |---|---|
-| `npm run dev` | Start Electron in dev mode with hot reload |
-| `npm run build` | Build the React renderer for production |
+| `npm run dev` | Build the core, then run core watch + Vite + Electron with hot reload |
+| `npm run build:core` | Compile `packages/core/src` → `packages/core/dist` |
+| `npm run build` | Build the core and the React renderer for production |
 | `npm run package` | Package as Windows .exe installer |
 | `npm run lint` | Run ESLint |
-| `npm test` | Run unit tests |
+| `npm test` | Build the core, then run unit tests. `NOXIO_INTEGRATION=1` also runs the installer tests (real installs and model pulls) |
 
 ---
 
@@ -296,9 +305,9 @@ Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `style`
 
 **Startup sequence (main/index.js):**
 ```
-processManager.init(win)
+events.onAny(→ win.webContents.send); processManager.init()
 processManager.setPersistedPaths(...)   // MUST be before any startService()
-healthChecker.startPolling(win)
+healthChecker.startPolling()
 detectHardware()                         // eager warm-up, result cached
 processManager.startService('ollama')
 ```

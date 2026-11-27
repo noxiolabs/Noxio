@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-const { buildWorkflow, classifyExecutionError } = require('../main/services/comfyui');
+const { buildWorkflow, classifyExecutionError } = require('../packages/core/dist/services/comfyui');
 
 const KLEIN = 'FLUX.2-klein-9b-fp8';
 

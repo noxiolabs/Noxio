@@ -28,9 +28,7 @@ const { isPythonInstalled, installPython } = require('../wizard/python-installer
 const ollama = require('../services/ollama');
 const processManager = require('./process-manager');
 const manifest = require('./manifest');
-const Store = require('electron-store');
-
-const store = new Store({ name: 'noxio-settings' });
+const { getSettings } = require('../kernel/settings');
 const {
   resolveSystemPython,
   installComfyUI,
@@ -62,41 +60,35 @@ const LLM_WEIGHT_PER_MODEL = 20;
 // ─── Event emitters ───────────────────────────────────────────────────────────
 
 /**
- * Emits an install-progress event to the renderer.
- * @param {import('electron').BrowserWindow} win
+ * Emits an install-progress event to the caller's emit callback.
+ * @param {(channel: string, payload: object) => void} emit
  * @param {string} step
  * @param {number} percent - Overall install progress 0–100
  * @param {string} message
  */
-function emitProgress(win, step, percent, message) {
-  if (win && !win.isDestroyed()) {
-    win.webContents.send('install-progress', { step, percent, message });
-  }
+function emitProgress(emit, step, percent, message) {
+  emit('install-progress', { step, percent, message });
 }
 
 /**
- * Emits an install-error event to the renderer.
- * @param {import('electron').BrowserWindow} win
+ * Emits an install-error event to the caller's emit callback.
+ * @param {(channel: string, payload: object) => void} emit
  * @param {string} step
  * @param {string} message
  * @param {boolean} retryable
  */
-function emitError(win, step, message, retryable) {
-  if (win && !win.isDestroyed()) {
-    win.webContents.send('install-error', { step, message, retryable });
-  }
+function emitError(emit, step, message, retryable) {
+  emit('install-error', { step, message, retryable });
 }
 
 /**
- * Emits an install-service-complete event to the renderer.
- * @param {import('electron').BrowserWindow} win
+ * Emits an install-service-complete event to the caller's emit callback.
+ * @param {(channel: string, payload: object) => void} emit
  * @param {string} service
  * @param {string|null} executablePath
  */
-function emitServiceComplete(win, service, executablePath) {
-  if (win && !win.isDestroyed()) {
-    win.webContents.send('install-service-complete', { service, executablePath: executablePath ?? null });
-  }
+function emitServiceComplete(emit, service, executablePath) {
+  emit('install-service-complete', { service, executablePath: executablePath ?? null });
 }
 
 // ─── Step progress scaler ─────────────────────────────────────────────────────
@@ -105,18 +97,18 @@ function emitServiceComplete(win, service, executablePath) {
  * Returns a progress callback that scales a step's 0–100 into the overall
  * percent range [rangeStart, rangeEnd] and emits an install-progress event.
  *
- * @param {import('electron').BrowserWindow} win
+ * @param {(channel: string, payload: object) => void} emit
  * @param {string} stepName
  * @param {number} rangeStart - Overall percent where this step starts
  * @param {number} rangeEnd - Overall percent where this step ends
  * @param {string} message - Human-readable status message prefix
  * @returns {function(number): void}
  */
-function makeStepProgress(win, stepName, rangeStart, rangeEnd, message) {
+function makeStepProgress(emit, stepName, rangeStart, rangeEnd, message) {
   return (stepPercent) => {
     const clamped = Math.min(100, Math.max(0, stepPercent));
     const overall = Math.round(rangeStart + (clamped / 100) * (rangeEnd - rangeStart));
-    emitProgress(win, stepName, overall, `${message} ${clamped}%`);
+    emitProgress(emit, stepName, overall, `${message} ${clamped}%`);
   };
 }
 
@@ -145,7 +137,7 @@ function computeStepRanges(activeSteps, weights) {
 // ─── Persistence helper ───────────────────────────────────────────────────────
 
 /**
- * Writes a completed service to electron-store and keeps process-manager in sync
+ * Writes a completed service to the settings store and keeps process-manager in sync
  * for the current session so that the orchestrator can start the service immediately
  * after installation without waiting for an app restart.
  *
@@ -153,11 +145,11 @@ function computeStepRanges(activeSteps, weights) {
  * @param {string|null} execPath - Executable or venv python path; null for Ollama
  */
 function persistServiceComplete(service, execPath) {
-  if (execPath) store.set(`settings.servicePaths.${service}`, execPath);
-  store.set(`settings.installedServices.${service}`, true);
+  if (execPath) getSettings().set(`settings.servicePaths.${service}`, execPath);
+  getSettings().set(`settings.installedServices.${service}`, true);
   // Refresh process-manager's runtime maps so it uses the new path immediately
-  const updatedPaths     = store.get('settings.servicePaths', {});
-  const updatedInstalled = store.get('settings.installedServices', {});
+  const updatedPaths     = getSettings().get('settings.servicePaths', {});
+  const updatedInstalled = getSettings().get('settings.installedServices', {});
   processManager.setPersistedPaths(updatedPaths, updatedInstalled);
 }
 
@@ -171,14 +163,14 @@ function persistServiceComplete(service, execPath) {
  * @param {Object.<string, string>} config.models - { chat: 'qwen2.5:14b', coding: 'qwen2.5-coder:14b', ... }
  * @param {string} config.installDir - Absolute path to the chosen install root
  * @param {Object.<string, boolean>} [config.installedServices={}] - Already-installed services to skip
- * @param {import('electron').BrowserWindow} config.mainWindow
+ * @param {(channel: string, payload: object) => void} [config.emit] - Receives install-progress, install-error and install-service-complete
  * @returns {Promise<{success: boolean}>}
  */
-async function runInstallation({ capabilities = [], models = {}, installDir, installedServices = {}, mainWindow: win }) {
+async function runInstallation({ capabilities = [], models = {}, installDir, installedServices = {}, emit = () => {} }) {
   logger.info('installer: starting full installation', { capabilities, installDir });
 
   // Persist the chosen install directory immediately so it survives a crash/retry
-  store.set('settings.installDir', installDir);
+  getSettings().set('settings.installDir', installDir);
 
   const hasImage     = capabilities.includes('image');
   const hasVoice     = capabilities.includes('voice');
@@ -218,29 +210,29 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
   {
     const stepName = 'install-ollama';
     const { start, end } = ranges[stepName];
-    const stepProgress = makeStepProgress(win, stepName, start, end, 'Installing Ollama...');
+    const stepProgress = makeStepProgress(emit, stepName, start, end, 'Installing Ollama...');
 
     try {
       if (installedServices.ollama) {
         logger.info('installer: Ollama already installed — skipping');
-        emitProgress(win, stepName, end, 'Ollama already installed ✓');
+        emitProgress(emit, stepName, end, 'Ollama already installed ✓');
       } else {
         const { installed } = await isOllamaInstalled();
         if (installed) {
           logger.info('installer: Ollama already present — skipping download');
-          emitProgress(win, stepName, end, 'Ollama already installed ✓');
+          emitProgress(emit, stepName, end, 'Ollama already installed ✓');
         } else {
-          emitProgress(win, stepName, start, 'Downloading and installing Ollama...');
+          emitProgress(emit, stepName, start, 'Downloading and installing Ollama...');
           await installOllama(stepProgress);
-          emitProgress(win, stepName, end, 'Ollama installed ✓');
+          emitProgress(emit, stepName, end, 'Ollama installed ✓');
         }
-        emitServiceComplete(win, 'ollama', null);
+        emitServiceComplete(emit, 'ollama', null);
         persistServiceComplete('ollama', null);
-        manifest.markServiceInstalled(store, 'ollama', null);
+        manifest.markServiceInstalled(getSettings(), 'ollama', null);
       }
     } catch (err) {
       logger.error(`installer: install-ollama failed — ${err.message}`);
-      emitError(win, stepName, `Failed to install Ollama: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to install Ollama: ${err.message}`, true);
       return { success: false };
     }
   }
@@ -252,7 +244,7 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
   {
     const isRunning = await ollama.checkRunning();
     if (!isRunning) {
-      emitProgress(win, 'install-ollama', ranges['install-ollama'].end, 'Starting Ollama...');
+      emitProgress(emit, 'install-ollama', ranges['install-ollama'].end, 'Starting Ollama...');
       try {
         await processManager.startService('ollama');
         // Poll up to 30s for the HTTP API to come up
@@ -264,13 +256,13 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
           if (up) break;
         }
         if (!up) {
-          emitError(win, 'install-ollama', 'Ollama was installed but could not be started. Please start Ollama manually and retry.', true);
+          emitError(emit, 'install-ollama', 'Ollama was installed but could not be started. Please start Ollama manually and retry.', true);
           return { success: false };
         }
         logger.info('installer: Ollama is now running');
       } catch (err) {
         logger.error(`installer: failed to start Ollama — ${err.message}`);
-        emitError(win, 'install-ollama', `Could not start Ollama: ${err.message}`, true);
+        emitError(emit, 'install-ollama', `Could not start Ollama: ${err.message}`, true);
         return { success: false };
       }
     }
@@ -282,27 +274,27 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
     const { start, end } = ranges[stepName];
 
     try {
-      emitProgress(win, stepName, start, 'Checking Python installation...');
+      emitProgress(emit, stepName, start, 'Checking Python installation...');
       const { installed, path: existingPath } = await isPythonInstalled();
 
       if (installed) {
         pythonExe = existingPath;
         logger.info(`installer: Python found at "${pythonExe}"`);
-        emitProgress(win, stepName, end, 'Python 3.11+ found ✓');
+        emitProgress(emit, stepName, end, 'Python 3.11+ found ✓');
       } else if (hasImage || hasVoice) {
-        emitProgress(win, stepName, start + 1, 'Python not found — installing automatically...');
+        emitProgress(emit, stepName, start + 1, 'Python not found — installing automatically...');
         logger.info('installer: Python not found — running silent install via winget');
-        const stepProgress = makeStepProgress(win, stepName, start + 1, end, 'Installing Python 3.11...');
+        const stepProgress = makeStepProgress(emit, stepName, start + 1, end, 'Installing Python 3.11...');
         pythonExe = await installPython(stepProgress);
-        emitProgress(win, stepName, end, 'Python 3.11 installed ✓');
+        emitProgress(emit, stepName, end, 'Python 3.11 installed ✓');
       } else {
         logger.warn('installer: Python not found but image/voice not selected — skipping');
-        emitProgress(win, stepName, end, 'Python not found — skipping (not needed for selected capabilities)');
+        emitProgress(emit, stepName, end, 'Python not found — skipping (not needed for selected capabilities)');
       }
     } catch (err) {
       logger.error(`installer: verify-python failed — ${err.message}`);
       emitError(
-        win,
+        emit,
         stepName,
         `Python installation failed: ${err.message}`,
         true
@@ -317,7 +309,7 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
     const { start, end } = ranges[stepName];
 
     try {
-      emitProgress(win, stepName, start, 'Checking Docker...');
+      emitProgress(emit, stepName, start, 'Checking Docker...');
 
       /** Run a docker command; converts daemon-not-running pipe errors into readable messages. */
       function dockerExec(args, opts = {}) {
@@ -360,14 +352,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
       logger.info(`installer: Docker found — ${versionOut.trim()}`);
 
       // 2. Check if daemon is running; if not, try to auto-start Docker Desktop
-      emitProgress(win, stepName, start, 'Starting Docker daemon...');
+      emitProgress(emit, stepName, start, 'Starting Docker daemon...');
       const daemonRunning = await new Promise((res) =>
         execFile('docker', ['info'], { timeout: 5_000 }, (e) => res(!e))
       );
 
       if (!daemonRunning) {
         logger.info('installer: Docker daemon not running — attempting to auto-start Docker Desktop');
-        emitProgress(win, stepName, start, 'Starting Docker Desktop (this may take a moment)...');
+        emitProgress(emit, stepName, start, 'Starting Docker Desktop (this may take a moment)...');
 
         const desktopPaths = [
           path.join(process.env['ProgramFiles'] || 'C:\\Program Files', 'Docker', 'Docker', 'Docker Desktop.exe'),
@@ -397,14 +389,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
 
       if (containerExists) {
         logger.info('installer: removing existing noxio-searxng container to apply settings');
-        emitProgress(win, stepName, start + 1, 'Removing old SearXNG container...');
+        emitProgress(emit, stepName, start + 1, 'Removing old SearXNG container...');
         await dockerExec(['rm', '-f', 'noxio-searxng'], { timeout: 15_000 });
       } else {
-        emitProgress(win, stepName, start + 1, 'Pulling SearXNG image...');
+        emitProgress(emit, stepName, start + 1, 'Pulling SearXNG image...');
         await dockerExec(['pull', 'searxng/searxng'], { timeout: 300_000 });
       }
 
-      emitProgress(win, stepName, start + 2, 'Starting SearXNG container...');
+      emitProgress(emit, stepName, start + 2, 'Starting SearXNG container...');
       await dockerExec([
         'run', '-d',
         '--name', 'noxio-searxng',
@@ -414,11 +406,11 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
         'searxng/searxng',
       ], { timeout: 30_000 });
 
-      emitProgress(win, stepName, end, 'SearXNG running on port 8080 ✓');
-      manifest.markServiceInstalled(store, 'searxng', null);
+      emitProgress(emit, stepName, end, 'SearXNG running on port 8080 ✓');
+      manifest.markServiceInstalled(getSettings(), 'searxng', null);
     } catch (err) {
       logger.error(`installer: install-searxng failed — ${err.message}`);
-      emitError(win, stepName, err.message, true);
+      emitError(emit, stepName, err.message, true);
       return { success: false };
     }
   }
@@ -427,23 +419,23 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
   if (hasImage) {
     const stepName = 'install-comfyui';
     const { start, end } = ranges[stepName];
-    const stepProgress = makeStepProgress(win, stepName, start, end, 'Installing ComfyUI...');
+    const stepProgress = makeStepProgress(emit, stepName, start, end, 'Installing ComfyUI...');
 
     try {
       if (installedServices.comfyui) {
         logger.info('installer: ComfyUI already installed — skipping');
-        emitProgress(win, stepName, end, 'ComfyUI already installed ✓');
+        emitProgress(emit, stepName, end, 'ComfyUI already installed ✓');
       } else {
-        emitProgress(win, stepName, start, 'Downloading ComfyUI portable package...');
+        emitProgress(emit, stepName, start, 'Downloading ComfyUI portable package...');
         const batPath = await installComfyUI(installDir, stepProgress);
-        emitProgress(win, stepName, end, 'ComfyUI installed ✓');
-        emitServiceComplete(win, 'comfyui', batPath);
+        emitProgress(emit, stepName, end, 'ComfyUI installed ✓');
+        emitServiceComplete(emit, 'comfyui', batPath);
         persistServiceComplete('comfyui', batPath);
-        manifest.markServiceInstalled(store, 'comfyui', batPath);
+        manifest.markServiceInstalled(getSettings(), 'comfyui', batPath);
       }
     } catch (err) {
       logger.error(`installer: install-comfyui failed — ${err.message}`);
-      emitError(win, stepName, `Failed to install ComfyUI: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to install ComfyUI: ${err.message}`, true);
       return { success: false };
     }
   }
@@ -455,15 +447,15 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
   if (hasImage) {
     const stepName = 'upgrade-torch-blackwell';
     const { start, end } = ranges[stepName];
-    const stepProgress = makeStepProgress(win, stepName, start, end, 'Upgrading PyTorch for GPU...');
+    const stepProgress = makeStepProgress(emit, stepName, start, end, 'Upgrading PyTorch for GPU...');
 
     try {
-      emitProgress(win, stepName, start, 'Upgrading PyTorch to CUDA 12.8 (~2.5 GB)...');
+      emitProgress(emit, stepName, start, 'Upgrading PyTorch to CUDA 12.8 (~2.5 GB)...');
       await upgradeTorchForBlackwell(installDir, stepProgress);
-      emitProgress(win, stepName, end, 'PyTorch CUDA 12.8 ready ✓');
+      emitProgress(emit, stepName, end, 'PyTorch CUDA 12.8 ready ✓');
     } catch (err) {
       logger.error(`installer: upgrade-torch-blackwell failed — ${err.message}`);
-      emitError(win, stepName, `Failed to upgrade PyTorch: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to upgrade PyTorch: ${err.message}`, true);
       return { success: false };
     }
   }
@@ -472,14 +464,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
   if (hasVoice) {
     const stepName = 'install-whisper';
     const { start, end } = ranges[stepName];
-    const stepProgress = makeStepProgress(win, stepName, start, end, 'Installing Whisper...');
+    const stepProgress = makeStepProgress(emit, stepName, start, end, 'Installing Whisper...');
 
     try {
       if (installedServices.whisper) {
         logger.info('installer: Whisper already installed — skipping');
-        emitProgress(win, stepName, end, 'Whisper already installed ✓');
+        emitProgress(emit, stepName, end, 'Whisper already installed ✓');
       } else {
-        emitProgress(win, stepName, start, 'Creating Whisper virtual environment...');
+        emitProgress(emit, stepName, start, 'Creating Whisper virtual environment...');
         const venvPython = await createVenv({
           service: 'whisper',
           installDir,
@@ -487,14 +479,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
           packages: ['faster-whisper'],
           onProgress: stepProgress,
         });
-        emitProgress(win, stepName, end, 'Whisper installed ✓');
-        emitServiceComplete(win, 'whisper', venvPython);
+        emitProgress(emit, stepName, end, 'Whisper installed ✓');
+        emitServiceComplete(emit, 'whisper', venvPython);
         persistServiceComplete('whisper', venvPython);
-        manifest.markServiceInstalled(store, 'whisper', venvPython);
+        manifest.markServiceInstalled(getSettings(), 'whisper', venvPython);
       }
     } catch (err) {
       logger.error(`installer: install-whisper failed — ${err.message}`);
-      emitError(win, stepName, `Failed to install Whisper: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to install Whisper: ${err.message}`, true);
       return { success: false };
     }
   }
@@ -503,14 +495,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
   if (hasVoice) {
     const stepName = 'install-kokoro';
     const { start, end } = ranges[stepName];
-    const stepProgress = makeStepProgress(win, stepName, start, end, 'Installing Kokoro TTS...');
+    const stepProgress = makeStepProgress(emit, stepName, start, end, 'Installing Kokoro TTS...');
 
     try {
       if (installedServices.kokoro) {
         logger.info('installer: Kokoro already installed — skipping');
-        emitProgress(win, stepName, end, 'Kokoro already installed ✓');
+        emitProgress(emit, stepName, end, 'Kokoro already installed ✓');
       } else {
-        emitProgress(win, stepName, start, 'Creating Kokoro virtual environment...');
+        emitProgress(emit, stepName, start, 'Creating Kokoro virtual environment...');
         const venvPython = await createVenv({
           service: 'kokoro',
           installDir,
@@ -518,14 +510,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
           packages: ['kokoro-onnx', 'soundfile'],
           onProgress: stepProgress,
         });
-        emitProgress(win, stepName, end, 'Kokoro installed ✓');
-        emitServiceComplete(win, 'kokoro', venvPython);
+        emitProgress(emit, stepName, end, 'Kokoro installed ✓');
+        emitServiceComplete(emit, 'kokoro', venvPython);
         persistServiceComplete('kokoro', venvPython);
-        manifest.markServiceInstalled(store, 'kokoro', venvPython);
+        manifest.markServiceInstalled(getSettings(), 'kokoro', venvPython);
       }
     } catch (err) {
       logger.error(`installer: install-kokoro failed — ${err.message}`);
-      emitError(win, stepName, `Failed to install Kokoro: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to install Kokoro: ${err.message}`, true);
       return { success: false };
     }
   }
@@ -540,14 +532,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
     const catalogEntry = IMAGE_CHECKPOINT_CATALOG[imageModelId] ?? IMAGE_CHECKPOINT_CATALOG['FLUX.1-schnell-fp8'];
     const resolvedModelId = IMAGE_CHECKPOINT_CATALOG[imageModelId] ? imageModelId : 'FLUX.1-schnell-fp8';
 
-    const stepProgress = makeStepProgress(win, stepName, start, end, `Downloading ${resolvedModelId}...`);
+    const stepProgress = makeStepProgress(emit, stepName, start, end, `Downloading ${resolvedModelId}...`);
 
     try {
-      const hfToken = store.get('settings.hfToken', null) || null;
+      const hfToken = getSettings().get('settings.hfToken', null) || null;
       logger.info(`installer: download-flux — model: ${resolvedModelId}, hfToken: ${hfToken ? 'present' : 'MISSING'}`);
-      emitProgress(win, stepName, start, `Downloading ${resolvedModelId} (≈${catalogEntry.sizeGB} GB)...`);
+      emitProgress(emit, stepName, start, `Downloading ${resolvedModelId} (≈${catalogEntry.sizeGB} GB)...`);
       await downloadImageCheckpoint(installDir, resolvedModelId, stepProgress, hfToken);
-      emitProgress(win, stepName, end, `${resolvedModelId} ready ✓`);
+      emitProgress(emit, stepName, end, `${resolvedModelId} ready ✓`);
 
       const checkpointFilePath = path.join(
         installDir,
@@ -555,7 +547,7 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
         catalogEntry.subfolder ?? 'checkpoints',
         catalogEntry.filename
       );
-      manifest.markModelInstalled(store, {
+      manifest.markModelInstalled(getSettings(), {
         modelId: resolvedModelId,
         backend: 'comfyui',
         capability: 'image',
@@ -563,10 +555,10 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
         filePath: checkpointFilePath,
       });
       // Persist the image model ID so comfyui.js uses the correct checkpoint at runtime
-      store.set('settings.models.image', resolvedModelId);
+      getSettings().set('settings.models.image', resolvedModelId);
     } catch (err) {
       logger.error(`installer: download-flux failed — ${err.message}`);
-      emitError(win, stepName, `Failed to download image model: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to download image model: ${err.message}`, true);
       return { success: false };
     }
   }
@@ -575,14 +567,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
   if (hasVoice) {
     const stepName = 'download-whisper-model';
     const { start, end } = ranges[stepName];
-    const stepProgress = makeStepProgress(win, stepName, start, end, 'Downloading Whisper model...');
+    const stepProgress = makeStepProgress(emit, stepName, start, end, 'Downloading Whisper model...');
 
     try {
-      emitProgress(win, stepName, start, 'Downloading Whisper medium model...');
+      emitProgress(emit, stepName, start, 'Downloading Whisper medium model...');
       await downloadWhisperModel(installDir, stepProgress);
-      emitProgress(win, stepName, end, 'Whisper model ready ✓');
+      emitProgress(emit, stepName, end, 'Whisper model ready ✓');
       const whisperModelDir = require('path').join(installDir, 'venvs', 'whisper', 'models');
-      manifest.markModelInstalled(store, {
+      manifest.markModelInstalled(getSettings(), {
         modelId: 'whisper-medium',
         backend: 'whisper',
         capability: 'stt',
@@ -591,7 +583,7 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
       });
     } catch (err) {
       logger.error(`installer: download-whisper-model failed — ${err.message}`);
-      emitError(win, stepName, `Failed to download Whisper model: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to download Whisper model: ${err.message}`, true);
       return { success: false };
     }
   }
@@ -600,14 +592,14 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
   if (hasVoice) {
     const stepName = 'download-kokoro-model';
     const { start, end } = ranges[stepName];
-    const stepProgress = makeStepProgress(win, stepName, start, end, 'Downloading Kokoro model...');
+    const stepProgress = makeStepProgress(emit, stepName, start, end, 'Downloading Kokoro model...');
 
     try {
-      emitProgress(win, stepName, start, 'Downloading Kokoro TTS model...');
+      emitProgress(emit, stepName, start, 'Downloading Kokoro TTS model...');
       await downloadKokoroModel(installDir, stepProgress);
-      emitProgress(win, stepName, end, 'Kokoro model ready ✓');
+      emitProgress(emit, stepName, end, 'Kokoro model ready ✓');
       const kokoroModelDir = require('path').join(installDir, 'venvs', 'kokoro', 'models');
-      manifest.markModelInstalled(store, {
+      manifest.markModelInstalled(getSettings(), {
         modelId: 'kokoro-v0.19',
         backend: 'kokoro',
         capability: 'tts',
@@ -616,7 +608,7 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
       });
     } catch (err) {
       logger.error(`installer: download-kokoro-model failed — ${err.message}`);
-      emitError(win, stepName, `Failed to download Kokoro model: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to download Kokoro model: ${err.message}`, true);
       return { success: false };
     }
   }
@@ -644,8 +636,8 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
 
       if (alreadyPulled) {
         logger.info(`installer: model "${model}" already pulled — skipping`);
-        emitProgress(win, stepName, end, `${model} already available ✓`);
-        manifest.markModelInstalled(store, {
+        emitProgress(emit, stepName, end, `${model} already available ✓`);
+        manifest.markModelInstalled(getSettings(), {
           modelId: model,
           backend: 'ollama',
           capability: cap,
@@ -655,17 +647,17 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
         continue;
       }
 
-      emitProgress(win, stepName, start, `Downloading ${model}...`);
+      emitProgress(emit, stepName, start, `Downloading ${model}...`);
       await downloadModel({
         model,
         source: 'ollama',
         onProgress: ({ percent }) => {
           const overall = Math.round(start + (percent / 100) * (end - start));
-          emitProgress(win, stepName, overall, `Downloading ${model}... ${percent}%`);
+          emitProgress(emit, stepName, overall, `Downloading ${model}... ${percent}%`);
         },
       });
-      emitProgress(win, stepName, end, `${model} ready ✓`);
-      manifest.markModelInstalled(store, {
+      emitProgress(emit, stepName, end, `${model} ready ✓`);
+      manifest.markModelInstalled(getSettings(), {
         modelId: model,
         backend: 'ollama',
         capability: cap,
@@ -674,13 +666,13 @@ async function runInstallation({ capabilities = [], models = {}, installDir, ins
       });
     } catch (err) {
       logger.error(`installer: download-llm-${cap} failed — ${err.message}`);
-      emitError(win, stepName, `Failed to download ${model}: ${err.message}`, true);
+      emitError(emit, stepName, `Failed to download ${model}: ${err.message}`, true);
       return { success: false };
     }
   }
 
   // ── Done ─────────────────────────────────────────────────────────────────
-  emitProgress(win, 'complete', 100, 'Installation complete ✓');
+  emitProgress(emit, 'complete', 100, 'Installation complete ✓');
   logger.info('installer: all steps complete');
   return { success: true };
 }

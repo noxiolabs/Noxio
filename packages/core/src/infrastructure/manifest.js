@@ -71,7 +71,7 @@ function detectVersion(executablePath, timeoutMs = 5000) {
  * Initialises the manifest key in the electron-store if it is missing.
  * Must be called once at startup before any other manifest operation.
  *
- * @param {import('electron-store')} store - The electron-store instance
+ * @param {import('../kernel/settings').SettingsStore} store
  */
 function initManifest(store) {
   if (!store.has('manifest')) {
@@ -85,7 +85,7 @@ function initManifest(store) {
 /**
  * Returns the full manifest object from the store.
  *
- * @param {import('electron-store')} store
+ * @param {import('../kernel/settings').SettingsStore} store
  * @returns {Object} The manifest object
  */
 function getManifest(store) {
@@ -97,7 +97,7 @@ function getManifest(store) {
  * `executablePath`, and `installCompletedAt`. Attempts version detection
  * asynchronously and writes it back if found — never blocks the caller.
  *
- * @param {import('electron-store')} store
+ * @param {import('../kernel/settings').SettingsStore} store
  * @param {string} serviceName - One of: ollama, comfyui, whisper, kokoro
  * @param {string|null} executablePath - Absolute path to the executable, or null for Ollama
  */
@@ -132,7 +132,7 @@ function markServiceInstalled(store, serviceName, executablePath) {
 /**
  * Upserts a model entry into `manifest.models[modelId]` with `installed: true`.
  *
- * @param {import('electron-store')} store
+ * @param {import('../kernel/settings').SettingsStore} store
  * @param {Object} modelEntry
  * @param {string} modelEntry.modelId - Unique identifier e.g. 'qwen2.5:14b'
  * @param {string} modelEntry.backend - 'ollama' | 'comfyui' | 'whisper' | 'kokoro'
@@ -170,7 +170,7 @@ function markModelInstalled(store, modelEntry) {
  * Never throws. Errors are caught and logged internally.
  * Saves the updated manifest back to the store and returns it.
  *
- * @param {import('electron-store')} store
+ * @param {import('../kernel/settings').SettingsStore} store
  * @param {function(): Promise<string[]>} ollamaListFn - Async function returning an array of model name strings
  * @returns {Promise<Object>} The updated manifest object
  */

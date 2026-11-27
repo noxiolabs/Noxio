@@ -23,6 +23,7 @@
 'use strict';
 
 const logger = require('../utils/logger');
+const { events } = require('../kernel/events');
 const processManager = require('./process-manager');
 const healthChecker = require('./health-checker');
 const comfyui = require('../services/comfyui');
@@ -107,17 +108,13 @@ async function waitForComfyUIResponding() {
 }
 
 /**
- * Emits a 'mode-ready' event to the renderer.
- * Safe to call even if the BrowserWindow is being destroyed.
+ * Publishes 'mode-ready' on the core event bus.
  *
  * @param {string} mode - The mode that is now ready
- * @param {import('electron').BrowserWindow} mainWindow
  */
-function emitModeReady(mode, mainWindow) {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send('mode-ready', mode);
-    logger.info(`orchestrator: mode-ready emitted → ${mode}`);
-  }
+function emitModeReady(mode) {
+  events.emit('mode-ready', mode);
+  logger.info(`orchestrator: mode-ready emitted → ${mode}`);
 }
 
 // ─── Mode Transitions ─────────────────────────────────────────────────────────
@@ -245,23 +242,22 @@ let _abortSignal = { cancelled: false };
  *
  * @param {string} targetMode - 'chat' | 'create' | 'voice' | 'agent' | 'gaming'
  * @param {string} currentMode - Currently active mode
- * @param {import('electron').BrowserWindow} mainWindow
  * @returns {Promise<void>}
  */
-async function switchMode(targetMode, currentMode, mainWindow) {
+async function switchMode(targetMode, currentMode) {
   logger.info(`orchestrator: switchMode ${currentMode} → ${targetMode}`);
 
   // An image session owns the services until it ends, then restores Ollama itself.
   // Game mode goes through cancelImageGeneration instead.
   if (_imageGenerating && targetMode !== 'gaming') {
     logger.info('orchestrator: image session active — leaving services as they are');
-    emitModeReady(targetMode, mainWindow);
+    emitModeReady(targetMode);
     return;
   }
 
   if (targetMode === currentMode) {
     logger.info('orchestrator: target mode === current mode — no transition needed');
-    emitModeReady(targetMode, mainWindow);
+    emitModeReady(targetMode);
     return;
   }
 
@@ -299,7 +295,7 @@ async function switchMode(targetMode, currentMode, mainWindow) {
     // Fall through: always emit mode-ready so the UI doesn't hang
   }
 
-  emitModeReady(targetMode, mainWindow);
+  emitModeReady(targetMode);
 }
 
 /**

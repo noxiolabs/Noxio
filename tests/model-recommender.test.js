@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-const { recommend, RECOMMENDATIONS } = require('../main/wizard/model-recommender');
+const { recommend, RECOMMENDATIONS } = require('../packages/core/dist/wizard/model-recommender');
 
 describe('RECOMMENDATIONS table', () => {
   it('has entries for all 5 VRAM tiers', () => {

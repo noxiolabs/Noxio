@@ -9,9 +9,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-const { createImageQueue } = require('../main/api/image-queue');
-const { createImageApiServer } = require('../main/api/image-api-server');
-const { ImageGenerationError } = require('../main/services/comfyui');
+const { createImageQueue } = require('../packages/core/dist/api/image-queue');
+const { createImageApiServer } = require('../packages/core/dist/api/image-api-server');
+const { ImageGenerationError } = require('../packages/core/dist/services/comfyui');
 
 const PNG_DATA_URL = `data:image/png;base64,${Buffer.from('png-bytes').toString('base64')}`;
 const SETTINGS = { model: 'FLUX.2-klein-9b-fp8', aspect_ratio: '4:5', quality: 'standard' };
