@@ -71,6 +71,18 @@ describe('settings store', () => {
   });
 });
 
+describe('config file', () => {
+  it('reads a config.json saved with a UTF-8 BOM (Windows PowerShell, Notepad)', async () => {
+    const { loadConfig } = await import('../packages/core/dist/kernel/config');
+    const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'nx-cfg-'));
+    const file = path.join(dir, 'config.json');
+    fs.writeFileSync(file, '﻿' + JSON.stringify({ nodeId: 'xwin', token: 'a-token-of-enough-length' }));
+    const { config } = loadConfig(file);
+    expect(config.nodeId).toBe('xwin');
+    expect(config.server.port).toBe(11200);
+  });
+});
+
 describe('core is headless', () => {
   it('every core module loads in plain Node, without Electron', () => {
     const files = fs.readdirSync(CORE_DIST, { recursive: true })

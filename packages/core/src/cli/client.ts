@@ -18,7 +18,7 @@ export function findServer(flags: { url?: string; token?: string; config?: strin
   if (!url || !token) {
     const file = flags.config ?? path.join(noxioHome(), 'config.json');
     if (fs.existsSync(file)) {
-      const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+      const c = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
       const hosts = Array.isArray(c.server?.host) ? c.server.host : [c.server?.host ?? '127.0.0.1'];
       const host = hosts.includes('127.0.0.1') || hosts.includes('0.0.0.0') || hosts.includes('::') ? '127.0.0.1' : hosts[0];
       url = url ?? `http://${host}:${c.server?.port ?? 11200}`;

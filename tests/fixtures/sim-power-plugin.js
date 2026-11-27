@@ -89,7 +89,7 @@ module.exports = {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ current, history }));
     });
-    // Used by the test to simulate the founder rebooting the PC by hand.
+    // Used by the test to simulate the user rebooting the PC by hand.
     ctx.registerRoute('POST', '/kill', async (_req, res) => {
       await stopSystem();
       current = 'off';

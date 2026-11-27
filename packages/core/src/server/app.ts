@@ -26,6 +26,7 @@ import { ProviderRegistry } from '../providers/registry';
 import { createOllamaProvider } from '../providers/ollama';
 import { createOpenAICompatProvider } from '../providers/openai-compat';
 import { claudeWorkDir, createClaudeCodeProvider } from '../providers/claude-code';
+import { OllamaProcess } from '../providers/ollama-process';
 import { ProviderError, chunk, type ChatChunk, type ChatRequest, type ModelInfo } from '../providers/types';
 import { JobStore, FINISHED } from '../jobs/store';
 import { JobManager } from '../jobs/manager';
@@ -104,6 +105,15 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   const settings = createFileStore(path.join(home, 'state.json'));
   setSettingsStore(settings);
 
+  let ollamaProc: OllamaProcess | undefined;
+  if (config.ollama.manage) {
+    ollamaProc = new OllamaProcess({
+      url: config.ollama.url, command: config.ollama.command, modelsDir: config.ollama.modelsDir,
+      logFile: path.join(home, 'ollama.log'), log,
+    });
+    await ollamaProc.start();
+  }
+
   const registry = new ProviderRegistry();
   registry.add(createOllamaProvider({ url: config.ollama.url, keepAlive: config.ollama.keepAlive, numCtx: config.ollama.numCtx, models: config.models }));
   for (const oc of config.openaiCompat) registry.add(createOpenAICompatProvider(oc));
@@ -159,7 +169,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
       jobs: manager.localCounts(),
       activity: activity.current(),
       allowUncensored: config.allowUncensored,
-      providers: { claude: claude ?? null },
+      providers: { claude: claude ?? null, ollama: ollamaProc ? { managed: ollamaProc.state, error: ollamaProc.lastError } : { managed: false } },
       plugins: { loaded: plugins.loaded.map((p) => p.name), failed: plugins.failed },
     };
     if (manager.nodes.size) body.hub = await manager.overview();
@@ -337,6 +347,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     manager.stop();
     activity.stop();
     servers.forEach((s) => s.close());
+    await ollamaProc?.stop();
     releaseLock();
     throw err;
   }
@@ -347,6 +358,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
       manager.stop();
       activity.stop();
       for (const p of plugins.plugins) await p.deactivate?.();
+      await ollamaProc?.stop();
       await Promise.all(servers.map((s) => new Promise<void>((r) => { s.closeAllConnections?.(); s.close(() => r()); })));
       releaseLock();
     },

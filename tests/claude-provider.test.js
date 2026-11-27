@@ -2,7 +2,7 @@
  * @file claude-provider.test.js
  * @description The Claude provider's limit handling, against a fake CLI:
  * fails fast while limited (no retries, no hang), keeps a reserve for the
- * founder, caps background calls per day, times out a hung call, and never
+ * user, caps background calls per day, times out a hung call, and never
  * passes ANTHROPIC_API_KEY to the CLI.
  */
 
@@ -58,7 +58,7 @@ describe('claude provider', () => {
     expect(Date.now() - t).toBeLessThan(100);
   });
 
-  it('stops background calls at the reserve but still serves the founder', async () => {
+  it('stops background calls at the reserve but still serves the user', async () => {
     const { p } = make();
     process.env.FAKE_CLAUDE_MODE = 'busy-window'; // reports the 5-hour window 80% used
     await p.chat(req, { background: true });

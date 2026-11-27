@@ -3,8 +3,9 @@
  * @description What a node reports about its machine so the hub can decide
  * whether it's safe to take the machine over: GPU use (sampled, so a busy
  * moment isn't missed) and how long since the user last touched keyboard or
- * mouse. `null` idle time means "can't tell" (e.g. Noxio running as a service
- * outside the user's session); the hub then asks instead of guessing.
+ * mouse. Works from a background service too (the PC often boots into a
+ * system unattended): nobody logged in counts as idle. `null` means "can't
+ * tell"; the hub then asks instead of guessing.
  */
 
 import { execFile } from 'child_process';
@@ -16,11 +17,25 @@ export interface Activity {
   sampledAt: number;
 }
 
-function run(cmd: string, args: string[], timeoutMs = 4000): Promise<string | null> {
+interface RunResult { code: number; stdout: string; stderr: string }
+
+function exec(cmd: string, args: string[], timeoutMs = 4000, env?: NodeJS.ProcessEnv): Promise<RunResult | null> {
   return new Promise((resolve) => {
-    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true }, (err, stdout) => resolve(err ? null : String(stdout)));
+    execFile(cmd, args, { timeout: timeoutMs, windowsHide: true, env: env ?? process.env }, (err, stdout, stderr) => {
+      const e = err as (NodeJS.ErrnoException & { code?: number | string }) | null;
+      if (e && typeof e.code !== 'number') return resolve(null); // not installed / timed out
+      resolve({ code: e ? Number(e.code) : 0, stdout: String(stdout), stderr: String(stderr) });
+    });
   });
 }
+
+async function run(cmd: string, args: string[], timeoutMs = 4000): Promise<string | null> {
+  const r = await exec(cmd, args, timeoutMs);
+  return r && r.code === 0 ? r.stdout : null;
+}
+
+/** Idle time reported when nobody is logged in at the machine at all. */
+export const NOBODY_IDLE_SECONDS = 30 * 86400;
 
 async function sampleGpu(): Promise<GpuSample | null> {
   const out = await run('nvidia-smi', ['--query-gpu=utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits']);
@@ -39,28 +54,104 @@ public static class NxIdle { [StructLayout(LayoutKind.Sequential)] struct L { pu
 public static uint Ms() { L l = new L(); l.s = 8; GetLastInputInfo(ref l); return (uint)Environment.TickCount - l.t; } }
 '@; [NxIdle]::Ms()`;
 
-async function userIdleSeconds(): Promise<number | null> {
-  if (process.platform === 'win32') {
-    const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WIN_IDLE_PS], 8000);
-    // Only meaningful when Noxio runs inside the user's desktop session (start it at logon,
-    // not as a Windows service). Not yet verified on the PC.
-    const ms = Number(out?.trim());
-    return out && Number.isFinite(ms) && ms >= 0 ? Math.floor(ms / 1000) : null;
+/**
+ * Parses `quser` (Windows "query user"). Returns the smallest idle time among
+ * active sessions, NOBODY_IDLE_SECONDS when no session is active, or null if
+ * the output isn't recognised. Idle column: "none" or "." (under a minute),
+ * minutes ("5"), hours:minutes ("1:05"), days+hours:minutes ("2+03:04").
+ */
+export function parseQuser(out: string): number | null {
+  if (/no user exists/i.test(out)) return NOBODY_IDLE_SECONDS;
+  const lines = out.split(/\r?\n/).filter((l) => l.trim());
+  if (!lines.length || !/USERNAME/i.test(lines[0])) return null;
+  let best: number | null = null;
+  let sawSession = false;
+  for (const line of lines.slice(1)) {
+    // Disconnected sessions have no SESSIONNAME, so match from the right.
+    const m = line.match(/\s(\d+)\s+(Active|Disc|Conn\w*|Listen|Down|Idle)\s+(\S+)\s+\S+\s+\S+(?:\s+\S+)?\s*$/i);
+    if (!m) continue;
+    sawSession = true;
+    if (!/^Active$/i.test(m[2])) continue;
+    const idle = parseQuserIdle(m[3]);
+    if (idle === null) continue;
+    best = best === null ? idle : Math.min(best, idle);
   }
-  if (process.platform === 'linux') {
+  if (best !== null) return best;
+  return sawSession ? NOBODY_IDLE_SECONDS : null;
+}
+
+function parseQuserIdle(v: string): number | null {
+  if (v === '.' || /^none$/i.test(v)) return 0;
+  const m = v.match(/^(?:(\d+)\+)?(?:(\d+):)?(\d+)$/);
+  if (!m) return null;
+  return ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60;
+}
+
+export interface LinuxSession { id: string; type: string; active: boolean; remote: boolean; display?: string; idleHint?: boolean; idleSinceUs?: number }
+
+/** `loginctl show-session ID -p …` output → session fields. */
+export function parseLoginctlShow(id: string, out: string): LinuxSession {
+  const kv = Object.fromEntries(out.split('\n').map((l) => l.split('=')).filter((p) => p.length >= 2).map(([k, ...v]) => [k, v.join('=')]));
+  return {
+    id, type: kv.Type ?? '', active: kv.Active === 'yes', remote: kv.Remote === 'yes', display: kv.Display || undefined,
+    idleHint: kv.IdleHint === undefined ? undefined : kv.IdleHint === 'yes',
+    idleSinceUs: kv.IdleSinceHint ? Number(kv.IdleSinceHint) : undefined,
+  };
+}
+
+/**
+ * Decides idle seconds from the local graphical sessions. `xprintidleMs` is
+ * the X server's own reading when available (most reliable).
+ */
+export function linuxIdleFrom(sessions: LinuxSession[], xprintidleMs: number | null, nowMs: number): number | null {
+  const desk = sessions.filter((s) => (s.type === 'x11' || s.type === 'wayland') && !s.remote && s.active);
+  if (!desk.length) return NOBODY_IDLE_SECONDS;
+  if (xprintidleMs !== null) return Math.floor(xprintidleMs / 1000);
+  const s = desk[0];
+  if (s.idleHint === true && s.idleSinceUs) return Math.max(0, Math.floor((nowMs * 1000 - s.idleSinceUs) / 1e6));
+  // IdleHint=no is only trustworthy if the desktop has ever set it.
+  if (s.idleHint === false && s.idleSinceUs) return 0;
+  return null;
+}
+
+async function linuxIdleSeconds(): Promise<number | null> {
+  const list = await run('loginctl', ['list-sessions', '--no-legend']);
+  if (list === null) {
     const x = await run('xprintidle', []);
-    if (x && Number.isFinite(Number(x.trim()))) return Math.floor(Number(x.trim()) / 1000);
-    // Fallback: the login session's idle hint (set by most desktops' screen lockers).
-    const sid = process.env.XDG_SESSION_ID;
-    if (sid) {
-      const out = await run('loginctl', ['show-session', sid, '-p', 'IdleHint', '-p', 'IdleSinceHint']);
-      const hint = out?.match(/IdleHint=(yes|no)/)?.[1];
-      const since = Number(out?.match(/IdleSinceHint=(\d+)/)?.[1]);
-      if (hint === 'no') return 0;
-      if (hint === 'yes' && since > 0) return Math.floor((Date.now() * 1000 - since) / 1e6);
-    }
-    return null;
+    return x && Number.isFinite(Number(x.trim())) ? Math.floor(Number(x.trim()) / 1000) : null;
   }
+  const ids = list.split('\n').map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
+  const sessions = await Promise.all(ids.map(async (id) => {
+    const out = await run('loginctl', ['show-session', id, '-p', 'Type', '-p', 'Active', '-p', 'Remote', '-p', 'Display', '-p', 'IdleHint', '-p', 'IdleSinceHint']);
+    return parseLoginctlShow(id, out ?? '');
+  }));
+  const desk = sessions.find((s) => (s.type === 'x11' || s.type === 'wayland') && !s.remote && s.active);
+  let xMs: number | null = null;
+  if (desk) {
+    // Works when Noxio runs as the desktop user (uses ~/.Xauthority).
+    const r = await exec('xprintidle', [], 4000, { ...process.env, DISPLAY: process.env.DISPLAY || desk.display || ':0' });
+    if (r && r.code === 0 && Number.isFinite(Number(r.stdout.trim()))) xMs = Number(r.stdout.trim());
+  }
+  return linuxIdleFrom(sessions, xMs, Date.now());
+}
+
+async function windowsIdleSeconds(): Promise<number | null> {
+  // Inside the user's desktop session the input timer is exact.
+  if (process.env.SESSIONNAME === 'Console') {
+    const out = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WIN_IDLE_PS], 8000);
+    const ms = Number(out?.trim());
+    if (out && Number.isFinite(ms) && ms >= 0) return Math.floor(ms / 1000);
+  }
+  // From a service or scheduled task (no desktop session): ask Windows who is logged in.
+  // quser exits 1 when nobody is, so read its output either way.
+  const r = await exec('quser', [], 8000);
+  if (!r) return null;
+  return parseQuser(`${r.stdout}\n${r.stderr}`);
+}
+
+async function userIdleSeconds(): Promise<number | null> {
+  if (process.platform === 'win32') return windowsIdleSeconds();
+  if (process.platform === 'linux') return linuxIdleSeconds();
   return null;
 }
 

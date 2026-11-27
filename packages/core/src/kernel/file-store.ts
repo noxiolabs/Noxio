@@ -13,7 +13,7 @@ export function createFileStore(file: string): SettingsStore {
   let data: Record<string, any> = {};
   if (fs.existsSync(file)) {
     try {
-      data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     } catch {
       // Keep the broken file for inspection and start empty rather than refusing to boot.
       fs.renameSync(file, `${file}.broken-${Date.now()}`);

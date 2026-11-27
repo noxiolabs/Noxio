@@ -65,7 +65,17 @@ export interface NoxioConfig {
   token: string;
   /** Client IPs allowed besides loopback. Empty = any address (the token is still required). */
   allowedClients: string[];
-  ollama: { url: string; keepAlive?: string; numCtx?: number };
+  ollama: {
+    url: string;
+    keepAlive?: string;
+    numCtx?: number;
+    /** Start and keep `ollama serve` running if nothing answers at `url` (machines that boot unattended). */
+    manage?: boolean;
+    /** The ollama binary for `manage` (default 'ollama' on PATH). */
+    command?: string;
+    /** OLLAMA_MODELS for a managed Ollama, e.g. 'L:\\models\\ollama'. */
+    modelsDir?: string;
+  };
   openaiCompat: { id: string; url: string; apiKey?: string }[];
   claude: {
     enabled: boolean;
@@ -176,7 +186,8 @@ export function loadConfig(file = path.join(noxioHome(), 'config.json')): { conf
   let raw: unknown = {};
   if (fs.existsSync(file)) {
     try {
-      raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      // Strip a UTF-8 byte-order mark (Windows PowerShell and Notepad write one).
+      raw = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
     } catch (err) {
       throw new ConfigError(`${file} is not valid JSON: ${(err as Error).message}`);
     }
