@@ -734,7 +734,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
    * @param {{ prompt: string, style: string, quality: string }} payload
    * @returns {Promise<{ imagePath: string }|{ error: string }>}
    */
-  ipcMain.handle('generate-image', async (_event, { prompt, style, quality, referenceImageData, strength }) => {
+  ipcMain.handle('generate-image', async (_event, { prompt, style, quality, referenceImageData, strength, aspect }) => {
     logger.info(`IPC: generate-image — style: ${style}, quality: ${quality}, img2img: ${!!referenceImageData}, prompt: "${prompt?.slice(0, 80)}"`);
 
     if (!prompt || !prompt.trim()) {
@@ -764,7 +764,8 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
         onProgress,
         referenceImageData || null,
         safeStrength,
-        imageModel
+        imageModel,
+        aspect
       );
 
       return { imagePath: imageDataUrl };

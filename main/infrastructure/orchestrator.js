@@ -84,6 +84,29 @@ function waitForService(name, timeoutMs = SERVICE_READY_TIMEOUT_MS) {
 }
 
 /**
+ * Waits until ComfyUI answers HTTP requests. Asks ComfyUI directly because the
+ * health checker only polls every 5s, so right after a restart its status can
+ * still say 'running' from the previous session.
+ *
+ * @returns {Promise<void>}
+ * @throws {Error} If ComfyUI crashes, isn't installed, or doesn't answer in time
+ */
+async function waitForComfyUIResponding() {
+  const deadline = Date.now() + SERVICE_READY_TIMEOUT_MS;
+
+  while (Date.now() < deadline) {
+    if (await comfyui.checkRunning()) return;
+
+    const status = processManager.getServiceStates().comfyui?.status;
+    if (status === 'crashed' || status === 'not-installed') {
+      throw new Error(`ComfyUI is ${status}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, HEALTH_POLL_INTERVAL_MS));
+  }
+  throw new Error('Timed out waiting for ComfyUI to respond');
+}
+
+/**
  * Emits a 'mode-ready' event to the renderer.
  * Safe to call even if the BrowserWindow is being destroyed.
  *
@@ -228,6 +251,14 @@ let _abortSignal = { cancelled: false };
 async function switchMode(targetMode, currentMode, mainWindow) {
   logger.info(`orchestrator: switchMode ${currentMode} → ${targetMode}`);
 
+  // An image session owns the services until it ends, then restores Ollama itself.
+  // Game mode goes through cancelImageGeneration instead.
+  if (_imageGenerating && targetMode !== 'gaming') {
+    logger.info('orchestrator: image session active — leaving services as they are');
+    emitModeReady(targetMode, mainWindow);
+    return;
+  }
+
   if (targetMode === currentMode) {
     logger.info('orchestrator: target mode === current mode — no transition needed');
     emitModeReady(targetMode, mainWindow);
@@ -285,17 +316,48 @@ async function switchMode(targetMode, currentMode, mainWindow) {
  * @param {string|null} [referenceImageData] - Base64 data URL for img2img, or null for txt2img
  * @param {number} [strength=0.75] - Denoise strength for img2img
  * @param {string|null} [imageModel] - Model ID from settings (e.g. 'FLUX.2-klein-4b-fp8')
+ * @param {string} [aspect='1:1'] - Output aspect ratio
  * @returns {Promise<string>} Base64 data URL of the generated image
  * @throws {Error} If ComfyUI fails to start or generation fails
  */
-async function generateImageWithVRAMSwap(prompt, style, quality, onProgress, referenceImageData = null, strength = 0.75, imageModel = null) {
+async function generateImageWithVRAMSwap(prompt, style, quality, onProgress, referenceImageData = null, strength = 0.75, imageModel = null, aspect = '1:1') {
   if (_imageGenerating) {
     throw new Error('Image generation already in progress — please wait for the current job to finish');
   }
 
+  logger.info(`orchestrator: generateImageWithVRAMSwap — style=${style}, quality=${quality}, model=${imageModel ?? 'default'}, img2img=${!!referenceImageData}`);
+
+  let imageDataUrl;
+  await runExclusiveSession(async (signal) => {
+    imageDataUrl = await comfyui.generateImage({ prompt, style, quality, onProgress, abortSignal: signal, referenceImageData, strength, imageModel, aspect });
+  });
+  return imageDataUrl;
+}
+
+/**
+ * Runs work with the GPU reserved for ComfyUI, waiting for any current image
+ * session to end first. Used by the API queue so a batch swaps services only once.
+ *
+ * @param {(signal: { cancelled: boolean }) => Promise<void>} work - Receives the abort signal
+ * @returns {Promise<void>}
+ */
+async function runImageSession(work) {
+  while (_imageGenerating) {
+    await new Promise((resolve) => setTimeout(resolve, HEALTH_POLL_INTERVAL_MS));
+  }
+  await runExclusiveSession(work);
+}
+
+/**
+ * Stops Ollama, starts ComfyUI, runs work, then restores Ollama.
+ * The caller must have checked that no session is active.
+ *
+ * @param {(signal: { cancelled: boolean }) => Promise<void>} work
+ * @returns {Promise<void>}
+ */
+async function runExclusiveSession(work) {
   _imageGenerating = true;
   _abortSignal = { cancelled: false };
-  logger.info(`orchestrator: generateImageWithVRAMSwap — style=${style}, quality=${quality}, model=${imageModel ?? 'default'}, img2img=${!!referenceImageData}`);
 
   try {
   // Stop Ollama to free VRAM
@@ -305,7 +367,7 @@ async function generateImageWithVRAMSwap(prompt, style, quality, onProgress, ref
   // Start ComfyUI
   await comfyui.start();
   try {
-    await waitForService('comfyui', SERVICE_READY_TIMEOUT_MS);
+    await waitForComfyUIResponding();
   } catch (err) {
     // ComfyUI didn't start — restart Ollama and rethrow
     logger.error(`orchestrator: ComfyUI failed to start for inline gen — ${err.message}`);
@@ -313,9 +375,8 @@ async function generateImageWithVRAMSwap(prompt, style, quality, onProgress, ref
     throw new Error(`ComfyUI failed to start: ${err.message}`);
   }
 
-  let imageDataUrl;
   try {
-    imageDataUrl = await comfyui.generateImage({ prompt, style, quality, onProgress, abortSignal: _abortSignal, referenceImageData, strength, imageModel });
+    await work(_abortSignal);
   } finally {
     if (_abortSignal.cancelled) {
       // Cancelled by game mode — don't restart services; caller handles service state
@@ -333,8 +394,6 @@ async function generateImageWithVRAMSwap(prompt, style, quality, onProgress, ref
       }
     }
   }
-
-  return imageDataUrl;
 
   } finally {
     _imageGenerating = false;
@@ -354,4 +413,4 @@ function cancelImageGeneration() {
   }
 }
 
-module.exports = { switchMode, generateImageWithVRAMSwap, cancelImageGeneration };
+module.exports = { switchMode, generateImageWithVRAMSwap, runImageSession, cancelImageGeneration };

@@ -21,6 +21,7 @@ import { nanoid } from '@reduxjs/toolkit';
 import { useSelector } from 'react-redux';
 import StyleSelector from './StyleSelector';
 import QualitySelector from './QualitySelector';
+import AspectSelector from './AspectSelector';
 import ImageGallery from './ImageGallery';
 
 export default function CreatePanel() {
@@ -28,6 +29,8 @@ export default function CreatePanel() {
   const [prompt, setPrompt]           = useState('');
   const [style, setStyle]             = useState('photorealistic');
   const [quality, setQuality]         = useState('standard');
+  const [aspect, setAspect]           = useState('1:1');
+  const isKlein = useSelector((s) => s.settings.models.image)?.startsWith('FLUX.2-klein');
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress]       = useState(0);
   const [currentImage, setCurrentImage] = useState(null);
@@ -68,7 +71,7 @@ export default function CreatePanel() {
 
     try {
       const result = window.electronAPI
-        ? await window.electronAPI.generateImage(trimmedPrompt, style, quality, referenceImage?.dataUrl ?? null, strength)
+        ? await window.electronAPI.generateImage(trimmedPrompt, style, quality, referenceImage?.dataUrl ?? null, strength, aspect)
         : { error: 'electronAPI not available' };
 
       if (result?.error) {
@@ -169,26 +172,30 @@ export default function CreatePanel() {
                   <XIcon />
                 </button>
               </div>
-              <div>
-                <div className="flex justify-between text-[10px] text-fg-dim mb-1">
-                  <span>Influence</span>
-                  <span>{Math.round(strength * 100)}%</span>
+              {isKlein ? (
+                <p className="text-[10px] text-fg-faint">Crop tightly to the subject for the most accurate result.</p>
+              ) : (
+                <div>
+                  <div className="flex justify-between text-[10px] text-fg-dim mb-1">
+                    <span>Influence</span>
+                    <span>{Math.round(strength * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.1"
+                    max="1"
+                    step="0.05"
+                    value={strength}
+                    onChange={(e) => setStrength(parseFloat(e.target.value))}
+                    disabled={isGenerating}
+                    className="w-full accent-accent disabled:opacity-50"
+                  />
+                  <div className="flex justify-between text-[9px] text-fg-faint mt-0.5">
+                    <span>Subtle</span>
+                    <span>Ignore reference</span>
+                  </div>
                 </div>
-                <input
-                  type="range"
-                  min="0.1"
-                  max="1"
-                  step="0.05"
-                  value={strength}
-                  onChange={(e) => setStrength(parseFloat(e.target.value))}
-                  disabled={isGenerating}
-                  className="w-full accent-accent disabled:opacity-50"
-                />
-                <div className="flex justify-between text-[9px] text-fg-faint mt-0.5">
-                  <span>Subtle</span>
-                  <span>Ignore reference</span>
-                </div>
-              </div>
+              )}
             </div>
           ) : (
             <label
@@ -205,6 +212,9 @@ export default function CreatePanel() {
 
         {/* Style selector */}
         <StyleSelector value={style} onChange={setStyle} disabled={isGenerating} />
+
+        {/* Aspect ratio selector */}
+        {isKlein && <AspectSelector value={aspect} onChange={setAspect} disabled={isGenerating} />}
 
         {/* Quality selector */}
         <QualitySelector value={quality} onChange={setQuality} disabled={isGenerating} />

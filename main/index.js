@@ -28,6 +28,9 @@ const orchestrator = require('./infrastructure/orchestrator');
 const { detectHardware } = require('./infrastructure/detector');
 const manifest = require('./infrastructure/manifest');
 const ollama = require('./services/ollama');
+const comfyui = require('./services/comfyui');
+const { createImageQueue } = require('./api/image-queue');
+const { createImageApiServer } = require('./api/image-api-server');
 const logger = require('./utils/logger');
 
 // electron-store — read setup state and persisted service paths at startup
@@ -55,6 +58,9 @@ let tray = null;
 
 /** Whether game mode is currently active (all AI services stopped for gaming) */
 let gameModeActive = false;
+
+/** Local image API server, set once started */
+let imageApiServer = null;
 
 /**
  * Creates the main application window with security-hardened webPreferences.
@@ -275,6 +281,53 @@ async function toggleGameMode(win) {
 }
 
 /**
+ * Returns the folder API-generated images are saved in.
+ * @returns {string}
+ */
+function getImageApiOutputDir() {
+  const installDir = store.get('settings.installDir', null);
+  return path.join(installDir || app.getPath('userData'), 'outputs', 'api');
+}
+
+/**
+ * Starts the local image API. A failure here (e.g. the port is taken) only
+ * disables the API; the app itself keeps working.
+ */
+function startImageApi() {
+  const queue = createImageQueue({
+    runSession: orchestrator.runImageSession,
+    generate: ({ prompt, quality, model, aspect_ratio: aspect, references, seed, abortSignal }) => comfyui.generateImage({
+      prompt,
+      style: 'photorealistic',
+      quality,
+      onProgress: () => {},
+      abortSignal,
+      referenceImageData: references,
+      imageModel: model,
+      aspect,
+      seed,
+    }),
+    getOutputDir: getImageApiOutputDir,
+    describeSettings: (settings) => ({
+      ...settings,
+      ...comfyui.ASPECT_SIZES[settings.aspect_ratio],
+      steps: comfyui.getSteps(settings.quality, settings.model, settings.reference_images.length > 0),
+    }),
+  });
+
+  imageApiServer = createImageApiServer({
+    queue,
+    getImageModel: () => store.get('settings.models.image', null),
+    assertModelAvailable: comfyui.assertModelAvailable,
+    getBlockedReason: () => (gameModeActive ? 'Game mode is on, so the GPU is reserved' : null),
+    getOutputDir: getImageApiOutputDir,
+  });
+  imageApiServer.listen().catch((err) => {
+    logger.error(`Image API could not start: ${err.message}`);
+  });
+}
+
+/**
  * Returns the current game mode state. Called by the get-game-mode IPC handler.
  * @returns {boolean}
  */
@@ -292,6 +345,7 @@ app.whenReady().then(async () => {
   registerHandlers(win, { toggleGameMode: () => toggleGameMode(win), getGameModeActive });
 
   createTray(win);
+  startImageApi();
 
   // Start background services after window is created (non-blocking relative to render)
   startBackgroundServices(win).catch((err) => {
@@ -319,7 +373,8 @@ app.on('before-quit', (event) => {
   _quitting = true;
   logger.info('Noxio shutting down — stopping background services');
   healthChecker.stopPolling();
-  processManager.stopAll()
+  Promise.resolve(imageApiServer?.close())
+    .then(() => processManager.stopAll())
     .catch((err) => logger.error(`Shutdown error: ${err.message}`))
     .finally(() => app.exit(0));
 });

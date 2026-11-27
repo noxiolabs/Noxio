@@ -305,8 +305,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * @param {string} quality
    * @returns {Promise<void>}
    */
-  generateImage: (prompt, style, quality, referenceImageData = null, strength = 0.75) =>
-    ipcRenderer.invoke('generate-image', { prompt, style, quality, referenceImageData, strength }),
+  generateImage: (prompt, style, quality, referenceImageData = null, strength = 0.75, aspect = '1:1') =>
+    ipcRenderer.invoke('generate-image', { prompt, style, quality, referenceImageData, strength, aspect }),
 
   /**
    * Signals the main process that recording has started.
