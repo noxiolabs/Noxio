@@ -9,5 +9,11 @@
   "scripts": {
     "build": "tsc -p .",
     "watch": "tsc -p . --watch --preserveWatchOutput"
+  },
+  "bin": {
+    "noxio": "dist/cli/main.js"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

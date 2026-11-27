@@ -1,0 +1,160 @@
+/**
+ * @file core-server.test.js
+ * @description The headless core end to end, with stand-ins for the engines
+ * (a stub OpenAI-compatible server and a fake Claude CLI): auth, models,
+ * chat, jobs with resumable events, the uncensored rule, and Claude limits
+ * (fallback with a label, waiting for the reset, fast 429s).
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import http from 'http';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { createCore } from '../packages/core/dist/server/app';
+import { defaultConfig, mergeConfig } from '../packages/core/dist/kernel/config';
+
+const FAKE_CLAUDE = path.join(__dirname, 'fixtures', 'fake-claude.js');
+const TOKEN = 'test-token-0123456789abcdef';
+
+/** A tiny OpenAI-compatible engine: streams back "stub says: <last user message>". */
+function startStub() {
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ data: [{ id: 'small' }, { id: 'big-abliterated' }] }));
+      return;
+    }
+    let body = '';
+    req.on('data', (d) => { body += d; });
+    req.on('end', () => {
+      const b = JSON.parse(body);
+      const last = b.messages[b.messages.length - 1].content;
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const piece of ['stub says: ', String(last)]) {
+        res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 0, model: b.model, choices: [{ index: 0, delta: { content: piece }, finish_reason: null }] })}\n\n`);
+      }
+      res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 0, model: b.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }] })}\n\n`);
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  return new Promise((r) => srv.listen(0, '127.0.0.1', () => r(srv)));
+}
+
+let core;
+let stub;
+let base;
+const auth = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+const api = async (p, init = {}) => {
+  const res = await fetch(base + p, { ...init, headers: { ...auth, ...(init.headers ?? {}) } });
+  return { status: res.status, headers: res.headers, body: await res.json().catch(() => null) };
+};
+const waitJob = async (id, until = (j) => ['done', 'failed', 'cancelled'].includes(j.status), ms = 8000) => {
+  const end = Date.now() + ms;
+  for (;;) {
+    const { body } = await api(`/noxio/jobs/${id}`);
+    if (until(body) || Date.now() > end) return body;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
+
+beforeAll(async () => {
+  stub = await startStub();
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nx-core-'));
+  const config = mergeConfig(defaultConfig(), {
+    nodeId: 'test',
+    server: { host: '127.0.0.1', port: 0 },
+    token: TOKEN,
+    ollama: { url: 'http://127.0.0.1:9' }, // nothing there: Ollama "down"
+    openaiCompat: [{ id: 'stub', url: `http://127.0.0.1:${stub.address().port}` }],
+    claude: { enabled: true, command: process.execPath, commandArgs: [FAKE_CLAUDE], timeoutSeconds: 5 },
+    allowUncensored: false,
+  });
+  process.env.FAKE_CLAUDE_MODE = 'ok';
+  core = await createCore(config, home, { noActivity: true, log: () => {}, pollMs: 100 });
+  base = `http://127.0.0.1:${core.servers[0].address().port}`;
+});
+
+afterAll(async () => {
+  await core?.close();
+  stub?.close();
+});
+
+describe('noxio serve', () => {
+  it('answers /health without a token and everything else only with it', async () => {
+    expect((await fetch(`${base}/health`)).status).toBe(200);
+    expect((await fetch(`${base}/v1/models`)).status).toBe(401);
+    expect((await fetch(`${base}/v1/models`, { headers: { authorization: 'Bearer wrong-token-wrong-token' } })).status).toBe(401);
+  });
+
+  it('lists models from every provider, flagging uncensored ones', async () => {
+    const { body } = await api('/v1/models');
+    const ids = body.data.map((m) => m.id);
+    expect(ids).toEqual(expect.arrayContaining(['noxio', 'stub/small', 'stub/big-abliterated', 'claude', 'claude/haiku']));
+    expect(body.data.find((m) => m.id === 'stub/big-abliterated').uncensored).toBe(true);
+  });
+
+  it('chats (non-streaming and streaming)', async () => {
+    const msg = { model: 'stub/small', messages: [{ role: 'user', content: 'ping' }] };
+    const { body } = await api('/v1/chat/completions', { method: 'POST', body: JSON.stringify(msg) });
+    expect(body.choices[0].message.content).toBe('stub says: ping');
+
+    const res = await fetch(`${base}/v1/chat/completions`, { method: 'POST', headers: auth, body: JSON.stringify({ ...msg, stream: true }) });
+    const text = await res.text();
+    expect(text).toContain('data: [DONE]');
+    expect(text).toContain('"content":"ping"');
+  });
+
+  it('refuses uncensored models where they are not allowed', async () => {
+    const r = await api('/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'stub/big-abliterated', messages: [{ role: 'user', content: 'x' }] }) });
+    expect(r.status).toBe(403);
+    const j = await api('/noxio/jobs', { method: 'POST', body: JSON.stringify({ model: 'stub/big-abliterated', prompt: 'x' }) });
+    expect(j.status).toBe(403);
+  });
+
+  it('gives a clear error for an unknown model or node', async () => {
+    expect((await api('/noxio/jobs', { method: 'POST', body: JSON.stringify({ model: 'nope', prompt: 'x' }) })).status).toBe(404);
+    expect((await api('/noxio/jobs', { method: 'POST', body: JSON.stringify({ model: 'small@nowhere', prompt: 'x' }) })).status).toBe(404);
+  });
+
+  it('runs a job and serves its events, resumable from any seq', async () => {
+    const { body: job } = await api('/noxio/jobs', { method: 'POST', body: JSON.stringify({ model: 'stub/small', prompt: 'hello', title: 't' }) });
+    const done = await waitJob(job.id);
+    expect(done.status).toBe('done');
+    expect(done.text).toBe('stub says: hello');
+
+    const all = (await (await fetch(`${base}/noxio/jobs/${job.id}/events`, { headers: auth })).text()).trim().split('\n').map(JSON.parse);
+    expect(all.map((e) => e.seq)).toEqual(all.map((_, i) => i + 1));
+    expect(all.some((e) => e.type === 'done')).toBe(true);
+    const tail = (await (await fetch(`${base}/noxio/jobs/${job.id}/events?after=${all.length - 2}`, { headers: auth })).text()).trim().split('\n');
+    expect(tail).toHaveLength(2);
+  });
+
+  describe('when Claude is limited', () => {
+    it('labels the answer when a fallback model ran instead', async () => {
+      process.env.FAKE_CLAUDE_MODE = 'limit';
+      const { body: job } = await api('/noxio/jobs', { method: 'POST', body: JSON.stringify({ model: 'claude', prompt: 'plan it', fallbackModel: 'stub/small' }) });
+      const done = await waitJob(job.id);
+      expect(done.status).toBe('done');
+      expect(done.text).toBe('stub says: plan it');
+      expect(done.note).toMatch(/answered by stub\/small instead: Claude is limited until/);
+    });
+
+    it('waits for the reset when there is no fallback (no retry loop, no crash)', async () => {
+      const { body: job } = await api('/noxio/jobs', { method: 'POST', body: JSON.stringify({ model: 'claude', prompt: 'review it' }) });
+      const w = await waitJob(job.id, (j) => j.status === 'waiting');
+      expect(w.status).toBe('waiting');
+      expect(w.reason).toMatch(/limited until .*will run after/);
+      expect(w.notBefore).toBeGreaterThan(Date.now() + 3600_000);
+      expect(w.attempts).toBe(1);
+    });
+
+    it('answers a direct chat with a fast 429 and Retry-After', async () => {
+      const t = Date.now();
+      const r = await api('/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'claude', messages: [{ role: 'user', content: 'x' }] }) });
+      expect(r.status).toBe(429);
+      expect(Number(r.headers.get('retry-after'))).toBeGreaterThan(3600);
+      expect(Date.now() - t).toBeLessThan(500);
+    });
+  });
+});

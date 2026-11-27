@@ -1,0 +1,356 @@
+/**
+ * @file app.ts
+ * @description `noxio serve`: the headless core as one HTTP service.
+ *
+ * OpenAI-compatible (for Claude Code proxies, OpenCode, chat UIs, scripts):
+ *   GET  /v1/models
+ *   POST /v1/chat/completions      model = local model | claude[/x] | model@node | noxio
+ * Noxio:
+ *   GET  /health                   open; liveness only
+ *   GET  /noxio/status             this machine (+ hub view when it has nodes)
+ *   POST /noxio/jobs               submit { model, prompt | messages, title?, priority?, fallbackModel?, background? }
+ *   GET  /noxio/jobs               ?status=a,b&limit=n
+ *   GET  /noxio/jobs/:id
+ *   GET  /noxio/jobs/:id/events    ?after=seq&follow=1  (NDJSON; resume after a drop with ?after=)
+ *   POST /noxio/jobs/:id/cancel | /approve
+ *   POST /noxio/power              { slot?, action: on|off|switch|status, os?, approved? }
+ */
+
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
+import type { NoxioConfig } from '../kernel/config';
+import { createFileStore } from '../kernel/file-store';
+import { setSettingsStore, type SettingsStore } from '../kernel/settings';
+import { ProviderRegistry } from '../providers/registry';
+import { createOllamaProvider } from '../providers/ollama';
+import { createOpenAICompatProvider } from '../providers/openai-compat';
+import { claudeWorkDir, createClaudeCodeProvider } from '../providers/claude-code';
+import { ProviderError, chunk, type ChatChunk, type ChatRequest, type ModelInfo } from '../providers/types';
+import { JobStore, FINISHED } from '../jobs/store';
+import { JobManager } from '../jobs/manager';
+import { ActivityMonitor } from '../nodes/activity';
+import { loadPlugins, type PluginHost } from '../plugins/loader';
+import { runAgent } from '../agent/orchestrator';
+import type { AgentToolContext } from '../agent/tools';
+import { HttpError, Router, sendJson, startNdjson, startSse, type Req } from './http';
+
+export const VERSION: string = (() => {
+  try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')).version; } catch { return '0.0.0'; }
+})();
+
+export interface Core {
+  config: NoxioConfig;
+  home: string;
+  settings: SettingsStore;
+  registry: ProviderRegistry;
+  store: JobStore;
+  manager: JobManager;
+  plugins: PluginHost;
+  activity: ActivityMonitor;
+  router: Router;
+  servers: http.Server[];
+  log: (m: string) => void;
+  close(): Promise<void>;
+}
+
+export interface CoreOptions {
+  /** Directory relative plugin paths resolve against (the config file's folder). */
+  configDir?: string;
+  log?: (m: string) => void;
+  /** Skip GPU/idle sampling (tests). */
+  noActivity?: boolean;
+  pollMs?: number;
+}
+
+const REQUEST_FIELDS = ['temperature', 'top_p', 'max_tokens', 'seed', 'stop', 'response_format', 'tools', 'tool_choice', 'think'] as const;
+
+function toChatRequest(body: any): ChatRequest {
+  if (!body || typeof body.model !== 'string' || !Array.isArray(body.messages)) {
+    throw new HttpError(400, 'model (string) and messages (array) are required', 'invalid_request');
+  }
+  const req: ChatRequest = { model: body.model, messages: body.messages };
+  for (const f of REQUEST_FIELDS) if (body[f] !== undefined) (req as any)[f] = body[f];
+  if (body.max_completion_tokens !== undefined && req.max_tokens === undefined) req.max_tokens = body.max_completion_tokens;
+  return req;
+}
+
+/**
+ * One core per home folder: two would run the same jobs twice. The lock holds
+ * the pid; a lock left by a process that no longer exists is taken over.
+ */
+function acquireLock(home: string): () => void {
+  const file = path.join(home, 'serve.lock');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
+      return () => { try { if (fs.readFileSync(file, 'utf8') === String(process.pid)) fs.rmSync(file); } catch { /* gone */ } };
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
+      const pid = Number(fs.readFileSync(file, 'utf8'));
+      let alive = false;
+      try { process.kill(pid, 0); alive = pid !== process.pid; } catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+      if (alive) throw new Error(`another noxio serve (pid ${pid}) is already using ${home}`);
+      fs.rmSync(file, { force: true });
+    }
+  }
+  throw new Error(`could not lock ${home}`);
+}
+
+export async function createCore(config: NoxioConfig, home: string, opts: CoreOptions = {}): Promise<Core> {
+  const log = opts.log ?? ((m: string) => console.log(`[${new Date().toISOString()}] ${m}`));
+  fs.mkdirSync(home, { recursive: true });
+  const releaseLock = acquireLock(home);
+  const settings = createFileStore(path.join(home, 'state.json'));
+  setSettingsStore(settings);
+
+  const registry = new ProviderRegistry();
+  registry.add(createOllamaProvider({ url: config.ollama.url, keepAlive: config.ollama.keepAlive, numCtx: config.ollama.numCtx, models: config.models }));
+  for (const oc of config.openaiCompat) registry.add(createOpenAICompatProvider(oc));
+  if (config.claude.enabled) {
+    registry.add(createClaudeCodeProvider({
+      command: config.claude.command,
+      commandArgs: config.claude.commandArgs,
+      workDir: claudeWorkDir(home),
+      timeoutSeconds: config.claude.timeoutSeconds,
+      dailyBackgroundLimit: config.claude.dailyBackgroundLimit,
+      backgroundReserve: config.claude.backgroundReserve,
+      defaultModel: config.claude.defaultModel,
+      store: settings,
+    }));
+  }
+
+  const plugins = await loadPlugins(config, home, log, opts.configDir ?? home);
+  for (const p of plugins.providers) registry.add(p);
+
+  const store = new JobStore(path.join(home, 'jobs'));
+  const manager = new JobManager(config, store, registry, { log, pollMs: opts.pollMs });
+  for (const pc of plugins.powerControllers) manager.addPowerController(pc);
+
+  const activity = new ActivityMonitor();
+  if (!opts.noActivity) activity.start();
+
+  const agentCtx = (origin: string): AgentToolContext => ({ manager, registry, config, origin });
+  const nodeModelCache = (id: string): ModelInfo[] => settings.get(`nodeModels.${id}`, []) as ModelInfo[];
+
+  async function listModels(): Promise<ModelInfo[]> {
+    const local = await registry.allModels();
+    const remote = await Promise.all([...manager.nodes.values()].map(async (n) => {
+      try {
+        const models = await n.models();
+        settings.set(`nodeModels.${n.id}`, models);
+        return models;
+      } catch {
+        return nodeModelCache(n.id);
+      }
+    }));
+    return [{ id: 'noxio', provider: 'noxio' }, ...local, ...remote.flat()];
+  }
+
+  const router = new Router({ token: config.token, allowedClients: config.allowedClients, log });
+
+  router.on('GET', '/health', (_req, res) => sendJson(res, 200, { ok: true, nodeId: config.nodeId, version: VERSION }), true);
+
+  router.on('GET', '/noxio/status', async (_req, res) => {
+    const claude = registry.get('claude')?.status?.();
+    const body: Record<string, unknown> = {
+      nodeId: config.nodeId,
+      version: VERSION,
+      jobs: manager.localCounts(),
+      activity: activity.current(),
+      allowUncensored: config.allowUncensored,
+      providers: { claude: claude ?? null },
+      plugins: { loaded: plugins.loaded.map((p) => p.name), failed: plugins.failed },
+    };
+    if (manager.nodes.size) body.hub = await manager.overview();
+    sendJson(res, 200, body);
+  });
+
+  router.on('GET', '/v1/models', async (_req, res) => {
+    const models = await listModels();
+    sendJson(res, 200, {
+      object: 'list',
+      data: models.map((m) => ({ id: m.id, object: 'model', owned_by: m.node ?? m.provider, uncensored: m.uncensored ?? manager.isUncensored(m.id.split('@')[0]), size_bytes: m.sizeBytes })),
+    });
+  });
+
+  router.on('POST', '/v1/chat/completions', async (req, res) => {
+    const body = await req.body();
+    const creq = toChatRequest(body);
+    const stream = !!body.stream;
+    const resolved = await registry.resolve(creq.model, [...manager.nodes.keys()]);
+    const ctrl = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+
+    const respond = async (run: (onChunk: (c: ChatChunk) => void) => Promise<any>) => {
+      if (!stream) {
+        sendJson(res, 200, await run(() => {}));
+        return;
+      }
+      // Errors before the first chunk still get a proper HTTP error.
+      let sse: ReturnType<typeof startSse> | null = null;
+      const onChunk = (c: ChatChunk) => { if (!sse) sse = startSse(res); sse.data(c); };
+      try {
+        await run(onChunk);
+        if (!sse) sse = startSse(res);
+        (sse as ReturnType<typeof startSse>).done();
+      } catch (err) {
+        if (!sse) throw err;
+        (sse as ReturnType<typeof startSse>).data({ error: { message: (err as Error).message, type: 'provider_error' } });
+        (sse as ReturnType<typeof startSse>).done();
+      }
+    };
+
+    if (resolved.kind === 'agent') {
+      await respond((onChunk) => runAgent(creq.messages, agentCtx('chat'), { signal: ctrl.signal, onChunk, extraTools: plugins.tools }));
+      return;
+    }
+    if (resolved.kind === 'local') {
+      manager.assertAllowed('local', resolved.model);
+      await respond((onChunk) => resolved.provider.chat({ ...creq, model: resolved.model }, { signal: ctrl.signal, onChunk }));
+      return;
+    }
+
+    // A model on another node: an interactive job, so it queues fairly and shows in the job list.
+    const job = await manager.submit({ model: creq.model, messages: creq.messages, request: creq, background: false, origin: `api:${req.ip}`, title: 'chat' });
+    const id = job.id;
+    const model = creq.model;
+    if (!stream) {
+      const done = await store.wait(id, ctrl.signal);
+      if (done.status !== 'done') throw new HttpError(502, done.error ?? `job ${done.status}`, 'job_failed');
+      sendJson(res, 200, { ...done.completion, model, noxio: { ...(done.completion?.noxio ?? {}), job: id, node: done.node, note: done.note } });
+      return;
+    }
+    const sse = startSse(res);
+    sse.comment(`noxio job ${id}`);
+    const keepalive = setInterval(() => sse.comment('waiting'), 15_000);
+    let failed: string | undefined;
+    try {
+      await store.follow(id, 0, (ev) => {
+        if (ev.type === 'delta') sse.data(chunk(id, model, ev.data));
+        else if (ev.type === 'status' && ev.data?.reason) sse.comment(ev.data.reason);
+        else if (ev.type === 'note') sse.comment(ev.data?.message ?? '');
+        else if (ev.type === 'done') sse.data(chunk(id, model, {}, ev.data?.completion?.choices?.[0]?.finish_reason ?? 'stop', ev.data?.completion?.usage));
+        else if (ev.type === 'error') failed = ev.data?.message;
+      }, ctrl.signal);
+    } finally {
+      clearInterval(keepalive);
+    }
+    if (failed) sse.data({ error: { message: failed, type: 'job_failed' } });
+    sse.done();
+  });
+
+  router.on('POST', '/noxio/jobs', async (req, res) => {
+    const b = await req.body();
+    if (typeof b.model !== 'string') throw new HttpError(400, 'model is required', 'invalid_request');
+    const job = await manager.submit({
+      model: b.model,
+      prompt: b.prompt,
+      system: b.system,
+      messages: b.messages,
+      request: b.request ? toChatRequest({ model: b.model, messages: b.messages ?? [], ...b.request }) : undefined,
+      title: b.title,
+      priority: b.priority === 'urgent' ? 'urgent' : 'normal',
+      background: b.background !== false,
+      fallbackModel: b.fallbackModel,
+      origin: b.origin ?? `api:${req.ip}`,
+    });
+    sendJson(res, 201, job);
+  });
+
+  router.on('GET', '/noxio/jobs', (req, res) => {
+    const status = req.query.get('status')?.split(',').filter(Boolean) as any;
+    const limit = Number(req.query.get('limit') ?? 50);
+    const jobs = store.list({ status, limit }).map(({ request, completion, ...rest }) => ({ ...rest, text: rest.text && rest.text.length > 500 ? `${rest.text.slice(0, 500)}…` : rest.text }));
+    sendJson(res, 200, { data: jobs });
+  });
+
+  const getJob = (req: Req) => {
+    const job = store.get(req.params.id);
+    if (!job) throw new HttpError(404, `no job '${req.params.id}'`, 'not_found');
+    return job;
+  };
+  router.on('GET', '/noxio/jobs/:id', (req, res) => sendJson(res, 200, getJob(req)));
+
+  router.on('GET', '/noxio/jobs/:id/events', async (req, res) => {
+    const job = getJob(req);
+    const after = Number(req.query.get('after') ?? 0);
+    const out = startNdjson(res);
+    if (req.query.get('follow') !== '1' || FINISHED.includes(job.status)) {
+      for (const ev of store.events(job.id, after)) out.line(ev);
+      out.end();
+      return;
+    }
+    const ctrl = new AbortController();
+    res.on('close', () => ctrl.abort());
+    const keepalive = setInterval(() => out.line({ seq: -1, t: Date.now(), type: 'ping' }), 15_000);
+    try {
+      await store.follow(job.id, after, (ev) => out.line(ev), ctrl.signal);
+    } finally {
+      clearInterval(keepalive);
+    }
+    out.end();
+  });
+
+  router.on('POST', '/noxio/jobs/:id/cancel', (req, res) => sendJson(res, 200, manager.cancel(getJob(req).id)));
+  router.on('POST', '/noxio/jobs/:id/approve', (req, res) => sendJson(res, 200, manager.approve(getJob(req).id)));
+
+  router.on('POST', '/noxio/power', async (req, res) => {
+    const b = await req.body();
+    const slot = b.slot ?? config.slots[0]?.id;
+    if (!slot) throw new HttpError(404, 'no slots configured', 'not_found');
+    const action = b.action ?? 'status';
+    if (!['on', 'off', 'switch', 'status'].includes(action)) throw new HttpError(400, 'action must be on, off, switch or status', 'invalid_request');
+    sendJson(res, 200, await manager.powerAction(slot, action, b.os, b.approved === true));
+  });
+
+  for (const r of plugins.routes) router.on(r.method, r.path, r.handler);
+
+  manager.start();
+
+  const servers: http.Server[] = [];
+  const hosts = Array.isArray(config.server.host) ? config.server.host : [config.server.host];
+  const listen = (host: string) => new Promise<void>((resolve, reject) => {
+    const srv = http.createServer((rq, rs) => void router.handle(rq, rs));
+    srv.requestTimeout = 0; // long streams
+    let first = true;
+    srv.on('error', (err: NodeJS.ErrnoException) => {
+      // A cable address that isn't up yet: keep trying instead of crashing.
+      if (err.code === 'EADDRNOTAVAIL') {
+        log(`can't listen on ${host}:${config.server.port} yet (address not up); retrying in 30s`);
+        setTimeout(() => srv.listen(config.server.port, host), 30_000).unref();
+        if (first) { first = false; resolve(); }
+      } else if (first) {
+        first = false;
+        reject(new Error(`can't listen on ${host}:${config.server.port}: ${err.message}`));
+      } else {
+        log(`server on ${host}:${config.server.port} failed: ${err.message}`);
+      }
+    });
+    srv.listen(config.server.port, host, () => { first = false; log(`listening on http://${host}:${config.server.port} (node '${config.nodeId}')`); resolve(); });
+    servers.push(srv);
+  });
+  try {
+    await Promise.all(hosts.map(listen));
+  } catch (err) {
+    // Never run the scheduler without the API (e.g. another copy already holds the port).
+    manager.stop();
+    activity.stop();
+    servers.forEach((s) => s.close());
+    releaseLock();
+    throw err;
+  }
+
+  return {
+    config, home, settings, registry, store, manager, plugins, activity, router, servers, log,
+    async close() {
+      manager.stop();
+      activity.stop();
+      for (const p of plugins.plugins) await p.deactivate?.();
+      await Promise.all(servers.map((s) => new Promise<void>((r) => { s.closeAllConnections?.(); s.close(() => r()); })));
+      releaseLock();
+    },
+  };
+}
+
+export { ProviderError };
