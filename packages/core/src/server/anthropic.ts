@@ -25,7 +25,8 @@ type Block =
 export interface MessagesRequest {
   model: string;
   system?: string | Block[];
-  messages: { role: 'user' | 'assistant'; content: string | Block[] }[];
+  /** Claude Code also sends role 'system' messages inside the conversation. */
+  messages: { role: 'user' | 'assistant' | 'system'; content: string | Block[] }[];
   max_tokens?: number;
   temperature?: number;
   top_p?: number;
@@ -52,10 +53,11 @@ export function toChatRequestFromMessages(body: MessagesRequest): ChatRequest {
   if (!body || typeof body.model !== 'string') throw new AnthropicRequestError('model is required');
   if (!Array.isArray(body.messages)) throw new AnthropicRequestError('messages is required');
   const messages: ChatMessage[] = [];
-  const system = textOf(body.system as any);
-  if (system) messages.push({ role: 'system', content: system });
+  // Many chat templates (Qwen, Gemma) allow one system message, first. Fold every system text into it.
+  const systemParts = [textOf(body.system as any)];
 
   for (const m of body.messages) {
+    if (m.role === 'system') { systemParts.push(textOf(m.content)); continue; }
     if (typeof m.content === 'string') { messages.push({ role: m.role, content: m.content }); continue; }
     const blocks = m.content ?? [];
     if (m.role === 'assistant') {
@@ -81,6 +83,9 @@ export function toChatRequestFromMessages(body: MessagesRequest): ChatRequest {
     }
     if (parts.length) messages.push({ role: 'user', content: parts.every((p) => p.type === 'text') ? parts.map((p) => (p as any).text).join('\n') : parts });
   }
+
+  const system = systemParts.filter((t) => t && t.trim()).join('\n\n');
+  if (system) messages.unshift({ role: 'system', content: system });
 
   const tools: ToolDef[] | undefined = body.tools?.filter((t) => !t.type || t.type === 'custom').map((t) => ({
     type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema ?? { type: 'object', properties: {} } },

@@ -36,6 +36,14 @@ describe('request', () => {
     expect(r.stop).toEqual(['END']);
   });
 
+  it('folds system messages inside the conversation into the one leading system message', () => {
+    const r = toChatRequestFromMessages({ model: 'm', system: [{ type: 'text', text: 'A' }], messages: [
+      { role: 'user', content: 'hi' }, { role: 'system', content: [{ type: 'text', text: 'B' }] }, { role: 'user', content: 'again' },
+    ] });
+    expect(r.messages.map((m) => m.role)).toEqual(['system', 'user', 'user']);
+    expect(r.messages[0].content).toBe('A\n\nB');
+  });
+
   it('marks failed tool results', () => {
     const r = toChatRequestFromMessages({ model: 'm', messages: [{ role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'nope', is_error: true }] }] });
     expect(r.messages[0]).toEqual({ role: 'tool', tool_call_id: 't', content: 'error: nope' });
