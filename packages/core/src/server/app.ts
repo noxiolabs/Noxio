@@ -7,6 +7,7 @@
  *   POST /v1/chat/completions      model = local model | claude[/x] | model@node | noxio
  * Noxio:
  *   GET  /health                   open; liveness only
+ *   GET  /ui (and /)               open; the status page (its data calls need the token)
  *   GET  /noxio/status             this machine (+ hub view when it has nodes)
  *   POST /noxio/jobs               submit { model, prompt | messages, title?, priority?, fallbackModel?, background?, task? }
  *   GET  /noxio/jobs               ?status=a,b&limit=n
@@ -19,6 +20,7 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import { UI_HTML } from './ui';
 import type { NoxioConfig } from '../kernel/config';
 import { createFileStore } from '../kernel/file-store';
 import { setSettingsStore, type SettingsStore } from '../kernel/settings';
@@ -146,6 +148,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   async function listModels(): Promise<ModelInfo[]> {
     const local = await registry.allModels();
     const remote = await Promise.all([...manager.nodes.values()].map(async (n) => {
+      if (!manager.nodeMaybeUp(n.id)) return nodeModelCache(n.id);
       try {
         const models = await n.models();
         settings.set(`nodeModels.${n.id}`, models);
@@ -160,6 +163,18 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   const router = new Router({ token: config.token, allowedClients: config.allowedClients, log });
 
   router.on('GET', '/health', (_req, res) => sendJson(res, 200, { ok: true, nodeId: config.nodeId, version: VERSION }), true);
+
+  // The status page. Public HTML; everything it shows comes from token-checked calls.
+  const ui = (_req: unknown, res: http.ServerResponse) => {
+    res.writeHead(200, {
+      'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+      'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:",
+      'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
+    });
+    res.end(UI_HTML);
+  };
+  router.on('GET', '/ui', ui as any, true);
+  router.on('GET', '/', ui as any, true);
 
   router.on('GET', '/noxio/status', async (_req, res) => {
     const claude = registry.get('claude')?.status?.();

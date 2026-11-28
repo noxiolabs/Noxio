@@ -518,6 +518,14 @@ export class JobManager {
     return slot.cfg.power ? this.power.get(slot.cfg.power) : undefined;
   }
 
+  /** False when the node's machine is known to be off or running another system (no point calling it). */
+  nodeMaybeUp(id: string): boolean {
+    const slotId = this.nodes.get(id)?.cfg.slot;
+    const slot = slotId ? this.slots.get(slotId) : undefined;
+    if (!slot || slot.transitioning) return true;
+    return slot.power === 'unknown' || slot.power === id;
+  }
+
   slotNodes(slotId: string): NodeClient[] {
     return [...this.nodes.values()].filter((n) => n.cfg.slot === slotId);
   }

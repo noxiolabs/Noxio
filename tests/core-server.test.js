@@ -87,6 +87,15 @@ describe('noxio serve', () => {
     expect((await fetch(`${base}/v1/models`, { headers: { authorization: 'Bearer wrong-token-wrong-token' } })).status).toBe(401);
   });
 
+  it('serves the status page without a token (its data calls still need one)', async () => {
+    const res = await fetch(`${base}/ui`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toMatch(/text\/html/);
+    expect(res.headers.get('content-security-policy')).toMatch(/default-src 'self'/);
+    expect(await res.text()).toContain('/noxio/status');
+    expect((await fetch(`${base}/noxio/jobs`)).status).toBe(401);
+  });
+
   it('lists models from every provider, flagging uncensored ones', async () => {
     const { body } = await api('/v1/models');
     const ids = body.data.map((m) => m.id);

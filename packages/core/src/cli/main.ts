@@ -15,6 +15,7 @@
  *   noxio mcp                            MCP server on stdio (for Claude Code)
  *   noxio config [path|show]             (show hides tokens)
  *   noxio token                          print this machine's token (for pairing)
+ *   noxio ui                             print the status page link (with the token)
  *
  * Client commands find the server via --url/--token, NOXIO_URL/NOXIO_TOKEN, or this machine's config.
  */
@@ -233,6 +234,12 @@ async function main(): Promise<void> {
     case 'token': {
       const { config } = loadConfig(flags.config ? path.resolve(String(flags.config)) : undefined);
       console.log(config.token);
+      return;
+    }
+
+    case 'ui': {
+      const s = findServer({ url: flags.url as string, token: flags.token as string, config: flags.config as string });
+      console.log(`${s.url.replace(/\/$/, '')}/ui#token=${encodeURIComponent(s.token)}`);
       return;
     }
 
