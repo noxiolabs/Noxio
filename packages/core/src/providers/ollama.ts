@@ -30,8 +30,10 @@ export interface OllamaOptions {
 export function autoNumCtx(req: ChatRequest, max: number): number | undefined {
   const chars = JSON.stringify(req.messages).length + (req.tools ? JSON.stringify(req.tools).length : 0);
   const prompt = Math.ceil(chars / 3.5);
-  if (prompt <= 3000) return undefined;
-  const need = prompt + Math.min(req.max_tokens ?? 2048, 8192);
+  const output = Math.min(req.max_tokens ?? 2048, 8192);
+  // Short chats keep Ollama's default; long prompts, or requests that ask for long output, get room.
+  if (prompt <= 3000 && output <= 2048) return undefined;
+  const need = prompt + output;
   let ctx = 8192;
   while (ctx < need && ctx < max) ctx *= 2;
   return Math.min(ctx, max);

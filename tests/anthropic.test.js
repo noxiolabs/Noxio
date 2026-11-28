@@ -98,5 +98,7 @@ describe('automatic context size', async () => {
     expect(autoNumCtx({ ...msg(70_000), max_tokens: 1000 }, 32768)).toBe(32768);
     expect(autoNumCtx({ ...msg(20_000), max_tokens: 1000 }, 32768)).toBe(8192);
     expect(autoNumCtx({ ...msg(400_000) }, 16384)).toBe(16384);
+    // A short prompt that asks for long output (a task writing a whole file) gets room too.
+    expect(autoNumCtx({ ...msg(3000), max_tokens: 8192 }, 32768)).toBe(16384);
   });
 });

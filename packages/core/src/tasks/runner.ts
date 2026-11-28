@@ -229,7 +229,8 @@ export async function runTask(spec: TaskSpec, o: TaskRunOptions): Promise<TaskRe
     let completion: ChatCompletion;
     try {
       completion = await o.provider.chat(
-        { think: false, ...(o.request ?? {}), model: o.model, messages, tools: TOOLS },
+        // max_tokens: room for a whole file in one write_file (Ollama sizes the context from it).
+        { think: false, max_tokens: 8192, ...(o.request ?? {}), model: o.model, messages, tools: TOOLS },
         { signal: o.signal, background: true },
       );
     } catch (err) {

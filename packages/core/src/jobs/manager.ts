@@ -285,7 +285,10 @@ export class JobManager {
           model: resolved.model,
           workDir: path.join(this.opts.workDir ?? 'work', job.id),
           signal: ctrl.signal,
-          request: { think: job.request.think, temperature: job.request.temperature },
+          request: {
+            ...(job.request.think !== undefined ? { think: job.request.think } : {}),
+            ...(job.request.temperature !== undefined ? { temperature: job.request.temperature } : {}),
+          },
           progress: (text) => this.store.delta(job.id, { content: text }),
         });
         const report = taskReport(result, job.task);
