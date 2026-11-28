@@ -118,6 +118,15 @@ describe('noxio serve', () => {
     expect(count.input_tokens).toBeGreaterThan(0);
   });
 
+  it('model pull: refuses uncensored models here, reports a missing Ollama', async () => {
+    const r1 = await api('/noxio/models/pull', { method: 'POST', body: JSON.stringify({ model: 'some-model-abliterated' }) });
+    expect(r1.status).toBe(403);
+    const r2 = await api('/noxio/models/pull', { method: 'POST', body: JSON.stringify({ model: 'small-model' }) });
+    expect(r2.status).toBe(503);
+    const r3 = await api('/noxio/models/pull', { method: 'POST', body: JSON.stringify({ model: 'x@nowhere' }) });
+    expect(r3.status).toBe(404);
+  });
+
   it('lists models from every provider, flagging uncensored ones', async () => {
     const { body } = await api('/v1/models');
     const ids = body.data.map((m) => m.id);

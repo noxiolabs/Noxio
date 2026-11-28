@@ -8,6 +8,7 @@
  * Noxio:
  *   GET  /health                   open; liveness only
  *   POST /v1/messages              Anthropic Messages format (for Claude Code / Anthropic SDKs)
+ *   POST /noxio/models/pull        { model[@node], as? } download a model (NDJSON progress)
  *   GET  /ui (and /)               open; the status page (its data calls need the token)
  *   GET  /noxio/status             this machine (+ hub view when it has nodes)
  *   POST /noxio/jobs               submit { model, prompt | messages, title?, priority?, fallbackModel?, background?, task? }
@@ -198,6 +199,71 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     };
     if (manager.nodes.size) body.hub = await manager.overview();
     sendJson(res, 200, body);
+  });
+
+  /**
+   * Downloads a model into this machine's Ollama (or, for 'model@node', the
+   * node's), streaming Ollama's progress as NDJSON. Holds the machine awake
+   * meanwhile: a big download outlasts Windows' idle sleep. `as` adds a short name.
+   */
+  router.on('POST', '/noxio/models/pull', async (req, res) => {
+    const b = await req.body();
+    if (typeof b.model !== 'string' || !b.model) throw new HttpError(400, 'model is required', 'invalid_request');
+    const at = b.model.lastIndexOf('@');
+    const ctrl = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+    if (at > 0) {
+      const nodeId = b.model.slice(at + 1);
+      const bare = b.model.slice(0, at);
+      const client = manager.nodes.get(nodeId);
+      if (!client) throw new HttpError(404, `unknown node '${nodeId}'`, 'not_found');
+      manager.assertAllowed(nodeId, bare);
+      if (typeof b.as === 'string') manager.assertAllowed(nodeId, b.as);
+      const up = await client.request('/noxio/models/pull', { method: 'POST', body: JSON.stringify({ model: bare, as: b.as }), signal: ctrl.signal, timeoutMs: 15000 });
+      if (!up.ok || !up.body) {
+        const e = (await up.json().catch(() => null)) as any;
+        throw new HttpError(up.status || 502, e?.error?.message ?? `${nodeId}: HTTP ${up.status}`, e?.error?.code ?? 'node_error');
+      }
+      const out = startNdjson(res);
+      for await (const chunk of up.body as any) res.write(chunk);
+      out.end();
+      return;
+    }
+    manager.assertAllowed('local', b.model);
+    if (typeof b.as === 'string') manager.assertAllowed('local', b.as);
+    const key = `pull:${b.model}`;
+    keepAwake.acquire(key);
+    try {
+      let up: Response;
+      try {
+        up = await fetch(`${config.ollama.url.replace(/\/$/, '')}/api/pull`, { method: 'POST', body: JSON.stringify({ model: b.model, stream: true }), signal: ctrl.signal });
+      } catch {
+        throw new HttpError(503, `Ollama is not reachable at ${config.ollama.url}`, 'engine_unavailable');
+      }
+      if (!up.ok || !up.body) throw new HttpError(502, `Ollama pull returned HTTP ${up.status}`, 'engine_error');
+      const out = startNdjson(res);
+      let ok = false;
+      let buf = '';
+      for await (const chunk of up.body as any) {
+        buf += Buffer.from(chunk).toString('utf8');
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line) continue;
+          const ev = JSON.parse(line);
+          if (ev.status === 'success') ok = true;
+          out.line(ev);
+        }
+      }
+      if (ok && typeof b.as === 'string' && b.as) {
+        const cp = await fetch(`${config.ollama.url.replace(/\/$/, '')}/api/copy`, { method: 'POST', body: JSON.stringify({ source: b.model, destination: b.as }) });
+        out.line(cp.ok ? { status: `named ${b.as}` } : { error: `could not name it ${b.as} (HTTP ${cp.status})` });
+      }
+      out.end();
+    } finally {
+      keepAwake.release(key);
+    }
   });
 
   router.on('GET', '/v1/models', async (_req, res) => {

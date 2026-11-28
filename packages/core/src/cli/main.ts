@@ -10,6 +10,7 @@
  *   noxio run MODEL PROMPT… [--wait] [--title T] [--urgent] [--fallback MODEL]
  *   noxio task MODEL --check CMD [--dir DIR] [--out DIR] [--attempts N] [--escalate N] INSTRUCTIONS…
  *                                        try-and-fail loop: a local model edits DIR's files until CMD exits 0
+ *   noxio pull MODEL[@NODE] [--as NAME]   download a model on this machine or a node
  *   noxio jobs [list|show|watch|cancel|approve] [ID]
  *   noxio pc [status|on|off|switch] [OS] [--yes]
  *   noxio mcp                            MCP server on stdio (for Claude Code)
@@ -43,7 +44,7 @@ function parse(argv: string[]) {
     if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split('=', 2);
       if (v !== undefined) flags[k] = v;
-      else if (['url', 'token', 'config', 'title', 'fallback', 'limit', 'check', 'dir', 'out', 'attempts', 'escalate'].includes(k) && argv[i + 1] !== undefined) flags[k] = argv[++i];
+      else if (['url', 'token', 'config', 'title', 'fallback', 'limit', 'check', 'dir', 'out', 'attempts', 'escalate', 'as'].includes(k) && argv[i + 1] !== undefined) flags[k] = argv[++i];
       else flags[k] = true;
     } else pos.push(a);
   }
@@ -181,6 +182,38 @@ async function main(): Promise<void> {
         console.log(`${r.passed ? 'passed' : 'NOT passed'}; files in ${out}`);
         if (!r.passed) process.exitCode = 2;
       }
+      return;
+    }
+
+    case 'pull': {
+      const [model] = pos;
+      if (!model) throw new Error('usage: noxio pull MODEL[@NODE] [--as NAME]');
+      const s = findServer({ url: flags.url as string, token: flags.token as string, config: flags.config as string });
+      const res = await fetch(`${s.url}/noxio/models/pull`, {
+        method: 'POST', headers: { authorization: `Bearer ${s.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model, as: typeof flags.as === 'string' ? flags.as : undefined }),
+      });
+      if (!res.ok || !res.body) throw new Error(((await res.json().catch(() => null)) as any)?.error?.message ?? `HTTP ${res.status}`);
+      let buf = '';
+      let lastPct = -1;
+      let lastStatus = '';
+      let failed = false;
+      for await (const chunk of res.body as any) {
+        buf += Buffer.from(chunk).toString('utf8');
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line) continue;
+          const ev = JSON.parse(line);
+          if (ev.error) { failed = true; console.log(`error: ${ev.error}`); continue; }
+          if (ev.total && ev.completed !== undefined) {
+            const pct = Math.floor((ev.completed / ev.total) * 100);
+            if (pct !== lastPct && (pct % 5 === 0 || !tty)) { lastPct = pct; process.stdout.write(`${tty ? '\r' : ''}${ev.status}: ${pct}% of ${(ev.total / 1e9).toFixed(1)} GB${tty ? '' : '\n'}`); }
+          } else if (ev.status !== lastStatus) { lastStatus = ev.status; process.stdout.write(`${tty && lastPct >= 0 ? '\n' : ''}${ev.status}\n`); lastPct = -1; }
+        }
+      }
+      if (failed) process.exitCode = 1;
       return;
     }
 
