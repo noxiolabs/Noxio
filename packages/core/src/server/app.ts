@@ -7,6 +7,7 @@
  *   POST /v1/chat/completions      model = local model | claude[/x] | model@node | noxio
  * Noxio:
  *   GET  /health                   open; liveness only
+ *   POST /v1/messages              Anthropic Messages format (for Claude Code / Anthropic SDKs)
  *   GET  /ui (and /)               open; the status page (its data calls need the token)
  *   GET  /noxio/status             this machine (+ hub view when it has nodes)
  *   POST /noxio/jobs               submit { model, prompt | messages, title?, priority?, fallbackModel?, background?, task? }
@@ -21,6 +22,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { UI_HTML } from './ui';
+import { AnthropicStream, estimateTokens, toAnthropicMessage, toChatRequestFromMessages } from './anthropic';
 import type { NoxioConfig } from '../kernel/config';
 import { createFileStore } from '../kernel/file-store';
 import { setSettingsStore, type SettingsStore } from '../kernel/settings';
@@ -29,7 +31,7 @@ import { createOllamaProvider } from '../providers/ollama';
 import { createOpenAICompatProvider } from '../providers/openai-compat';
 import { claudeWorkDir, createClaudeCodeProvider } from '../providers/claude-code';
 import { OllamaProcess } from '../providers/ollama-process';
-import { ProviderError, chunk, type ChatChunk, type ChatRequest, type ModelInfo } from '../providers/types';
+import { ProviderError, chunk, type ChatChunk, type ChatCompletion, type ChatRequest, type ModelInfo } from '../providers/types';
 import { JobStore, FINISHED } from '../jobs/store';
 import { JobManager } from '../jobs/manager';
 import { ActivityMonitor } from '../nodes/activity';
@@ -199,70 +201,103 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     });
   });
 
+  /**
+   * Runs one chat on whatever serves the model (the agent, a local model, or a
+   * node as an interactive job), streaming OpenAI-format chunks to `onChunk`.
+   * `onComment` gets "why it's waiting" lines for node jobs.
+   */
+  async function runChat(creq: ChatRequest, ip: string, signal: AbortSignal, onChunk: (c: ChatChunk) => void, onComment?: (t: string) => void): Promise<ChatCompletion> {
+    const resolved = await registry.resolve(creq.model, [...manager.nodes.keys()]);
+    if (resolved.kind === 'agent') return runAgent(creq.messages, agentCtx('chat'), { signal, onChunk, extraTools: plugins.tools });
+    if (resolved.kind === 'local') {
+      manager.assertAllowed('local', resolved.model);
+      return resolved.provider.chat({ ...creq, model: resolved.model }, { signal, onChunk });
+    }
+    // A model on another node: an interactive job, so it queues fairly and shows in the job list.
+    const job = await manager.submit({ model: creq.model, messages: creq.messages, request: creq, background: false, origin: `api:${ip}`, title: 'chat' });
+    const id = job.id;
+    onComment?.(`noxio job ${id}`);
+    let failed: string | undefined;
+    await store.follow(id, 0, (ev) => {
+      if (ev.type === 'delta') onChunk(chunk(id, creq.model, ev.data));
+      else if (ev.type === 'status' && ev.data?.reason) onComment?.(ev.data.reason);
+      else if (ev.type === 'note') onComment?.(ev.data?.message ?? '');
+      else if (ev.type === 'done') onChunk(chunk(id, creq.model, {}, ev.data?.completion?.choices?.[0]?.finish_reason ?? 'stop', ev.data?.completion?.usage));
+      else if (ev.type === 'error') failed = ev.data?.message;
+    }, signal);
+    const done = store.get(id)!;
+    if (failed || done.status !== 'done') throw new HttpError(502, failed ?? done.error ?? `job ${done.status}`, 'job_failed');
+    return { ...done.completion!, model: creq.model, noxio: { ...(done.completion?.noxio ?? { provider: 'node' }), node: done.node, note: done.note, job: id } as any };
+  }
+
   router.on('POST', '/v1/chat/completions', async (req, res) => {
     const body = await req.body();
     const creq = toChatRequest(body);
-    const stream = !!body.stream;
-    const resolved = await registry.resolve(creq.model, [...manager.nodes.keys()]);
     const ctrl = new AbortController();
     res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
-
-    const respond = async (run: (onChunk: (c: ChatChunk) => void) => Promise<any>) => {
-      if (!stream) {
-        sendJson(res, 200, await run(() => {}));
-        return;
-      }
-      // Errors before the first chunk still get a proper HTTP error.
-      let sse: ReturnType<typeof startSse> | null = null;
-      const onChunk = (c: ChatChunk) => { if (!sse) sse = startSse(res); sse.data(c); };
-      try {
-        await run(onChunk);
-        if (!sse) sse = startSse(res);
-        (sse as ReturnType<typeof startSse>).done();
-      } catch (err) {
-        if (!sse) throw err;
-        (sse as ReturnType<typeof startSse>).data({ error: { message: (err as Error).message, type: 'provider_error' } });
-        (sse as ReturnType<typeof startSse>).done();
-      }
-    };
-
-    if (resolved.kind === 'agent') {
-      await respond((onChunk) => runAgent(creq.messages, agentCtx('chat'), { signal: ctrl.signal, onChunk, extraTools: plugins.tools }));
+    if (!body.stream) {
+      sendJson(res, 200, await runChat(creq, req.ip, ctrl.signal, () => {}));
       return;
     }
-    if (resolved.kind === 'local') {
-      manager.assertAllowed('local', resolved.model);
-      await respond((onChunk) => resolved.provider.chat({ ...creq, model: resolved.model }, { signal: ctrl.signal, onChunk }));
-      return;
-    }
-
-    // A model on another node: an interactive job, so it queues fairly and shows in the job list.
-    const job = await manager.submit({ model: creq.model, messages: creq.messages, request: creq, background: false, origin: `api:${req.ip}`, title: 'chat' });
-    const id = job.id;
-    const model = creq.model;
-    if (!stream) {
-      const done = await store.wait(id, ctrl.signal);
-      if (done.status !== 'done') throw new HttpError(502, done.error ?? `job ${done.status}`, 'job_failed');
-      sendJson(res, 200, { ...done.completion, model, noxio: { ...(done.completion?.noxio ?? {}), job: id, node: done.node, note: done.note } });
-      return;
-    }
-    const sse = startSse(res);
-    sse.comment(`noxio job ${id}`);
-    const keepalive = setInterval(() => sse.comment('waiting'), 15_000);
-    let failed: string | undefined;
+    // Errors before the first chunk still get a proper HTTP error.
+    let sse: ReturnType<typeof startSse> | null = null;
+    const open = () => (sse ??= startSse(res));
+    const keepalive = setInterval(() => sse?.comment('waiting'), 15_000);
     try {
-      await store.follow(id, 0, (ev) => {
-        if (ev.type === 'delta') sse.data(chunk(id, model, ev.data));
-        else if (ev.type === 'status' && ev.data?.reason) sse.comment(ev.data.reason);
-        else if (ev.type === 'note') sse.comment(ev.data?.message ?? '');
-        else if (ev.type === 'done') sse.data(chunk(id, model, {}, ev.data?.completion?.choices?.[0]?.finish_reason ?? 'stop', ev.data?.completion?.usage));
-        else if (ev.type === 'error') failed = ev.data?.message;
-      }, ctrl.signal);
+      await runChat(creq, req.ip, ctrl.signal, (c) => open().data(c), (t) => open().comment(t));
+      open().done();
+    } catch (err) {
+      if (!sse) throw err;
+      open().data({ error: { message: (err as Error).message, type: 'provider_error' } });
+      open().done();
     } finally {
       clearInterval(keepalive);
     }
-    if (failed) sse.data({ error: { message: failed, type: 'job_failed' } });
-    sse.done();
+  });
+
+  // Anthropic Messages format (Claude Code with ANTHROPIC_BASE_URL, Anthropic SDKs). See anthropic.ts.
+  const anthropicError = (res: http.ServerResponse, status: number, message: string) => {
+    const type = status === 401 ? 'authentication_error' : status === 403 ? 'permission_error' : status === 404 ? 'not_found_error'
+      : status === 429 ? 'rate_limit_error' : status === 400 ? 'invalid_request_error' : status === 529 || status === 503 ? 'overloaded_error' : 'api_error';
+    sendJson(res, status, { type: 'error', error: { type, message } });
+  };
+  router.on('POST', '/v1/messages/count_tokens', async (req, res) => {
+    sendJson(res, 200, { input_tokens: estimateTokens(await req.body()) });
+  });
+  router.on('POST', '/v1/messages', async (req, res) => {
+    const body = await req.body();
+    let creq: ChatRequest;
+    try { creq = toChatRequestFromMessages(body); } catch (err) { anthropicError(res, 400, (err as Error).message); return; }
+    const ctrl = new AbortController();
+    res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
+    if (!body.stream) {
+      try {
+        sendJson(res, 200, toAnthropicMessage(await runChat(creq, req.ip, ctrl.signal, () => {}), body.model));
+      } catch (err) {
+        anthropicError(res, (err as any).status ?? 502, (err as Error).message);
+      }
+      return;
+    }
+    let started = false;
+    const send = (event: string, data: unknown) => {
+      if (!started) {
+        started = true;
+        res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive', 'x-accel-buffering': 'no' });
+      }
+      res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    };
+    const out = new AnthropicStream(body.model, send);
+    const keepalive = setInterval(() => { if (started) send('ping', { type: 'ping' }); }, 15_000);
+    try {
+      await runChat(creq, req.ip, ctrl.signal, (c) => out.chunk(c), () => { out.start(); });
+      out.end();
+      res.end();
+    } catch (err) {
+      if (!started) anthropicError(res, (err as any).status ?? 502, (err as Error).message);
+      else { out.error((err as Error).message); res.end(); }
+    } finally {
+      clearInterval(keepalive);
+    }
   });
 
   router.on('POST', '/noxio/jobs', async (req, res) => {

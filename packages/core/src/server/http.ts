@@ -135,7 +135,8 @@ export class Router {
       if (!m) throw new HttpError(404, `no route for ${method} ${url.pathname}`, 'not_found');
       if (!m.route.open) {
         const auth = raw.headers.authorization;
-        const given = auth?.startsWith('Bearer ') ? auth.slice(7) : (raw.headers['x-noxio-token'] as string | undefined);
+        // Bearer (OpenAI clients, ANTHROPIC_AUTH_TOKEN), x-api-key (ANTHROPIC_API_KEY), or x-noxio-token.
+        const given = auth?.startsWith('Bearer ') ? auth.slice(7) : ((raw.headers['x-api-key'] ?? raw.headers['x-noxio-token']) as string | undefined);
         if (!tokenMatches(given, this.opts.token)) throw new HttpError(401, 'missing or wrong token', 'unauthorized');
       }
       const req: Req = {

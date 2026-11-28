@@ -96,6 +96,28 @@ describe('noxio serve', () => {
     expect((await fetch(`${base}/noxio/jobs`)).status).toBe(401);
   });
 
+  it('speaks the Anthropic Messages format (whole and streamed), with x-api-key auth', async () => {
+    const h = { 'x-api-key': TOKEN, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' };
+    const body = { model: 'stub/small', max_tokens: 50, system: 'sys', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi there' }] }] };
+    const whole = await (await fetch(`${base}/v1/messages`, { method: 'POST', headers: h, body: JSON.stringify(body) })).json();
+    expect(whole).toMatchObject({ type: 'message', role: 'assistant', model: 'stub/small', stop_reason: 'end_turn' });
+    expect(whole.content[0].text).toBe('stub says: hi there');
+
+    const res = await fetch(`${base}/v1/messages`, { method: 'POST', headers: h, body: JSON.stringify({ ...body, stream: true }) });
+    const text = await res.text();
+    const events = [...text.matchAll(/^event: (\w+)$/gm)].map((m) => m[1]);
+    expect(events[0]).toBe('message_start');
+    expect(events.at(-1)).toBe('message_stop');
+    const deltas = [...text.matchAll(/"text_delta","text":"([^"]*)"/g)].map((m) => m[1]).join('');
+    expect(deltas).toBe('stub says: hi there');
+
+    const bad = await fetch(`${base}/v1/messages`, { method: 'POST', headers: h, body: JSON.stringify({ model: 'stub/small' }) });
+    expect(bad.status).toBe(400);
+    expect((await bad.json()).error.type).toBe('invalid_request_error');
+    const count = await (await fetch(`${base}/v1/messages/count_tokens`, { method: 'POST', headers: h, body: JSON.stringify(body) })).json();
+    expect(count.input_tokens).toBeGreaterThan(0);
+  });
+
   it('lists models from every provider, flagging uncensored ones', async () => {
     const { body } = await api('/v1/models');
     const ids = body.data.map((m) => m.id);
