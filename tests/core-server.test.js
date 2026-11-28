@@ -96,6 +96,17 @@ describe('noxio serve', () => {
     expect((await fetch(`${base}/noxio/jobs`)).status).toBe(401);
   });
 
+  it('serves the chat page without a token', async () => {
+    const res = await fetch(`${base}/chat`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-security-policy')).toMatch(/default-src 'self'/);
+    const html = await res.text();
+    expect(html).toContain('/v1/chat/completions');
+    // The inline script must parse (it is a template literal with escapes in it).
+    const js = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
+    expect(() => new Function(js)).not.toThrow();
+  });
+
   it('speaks the Anthropic Messages format (whole and streamed), with x-api-key auth', async () => {
     const h = { 'x-api-key': TOKEN, 'content-type': 'application/json', 'anthropic-version': '2023-06-01' };
     const body = { model: 'stub/small', max_tokens: 50, system: 'sys', messages: [{ role: 'user', content: [{ type: 'text', text: 'hi there' }] }] };

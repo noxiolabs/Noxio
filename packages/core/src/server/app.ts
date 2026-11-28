@@ -10,6 +10,7 @@
  *   POST /v1/messages              Anthropic Messages format (for Claude Code / Anthropic SDKs)
  *   POST /noxio/models/pull        { model[@node], as? } download a model (NDJSON progress)
  *   GET  /ui (and /)               open; the status page (its data calls need the token)
+ *   GET  /chat                     open; the chat page (orchestrator or any model; calls need the token)
  *   GET  /noxio/status             this machine (+ hub view when it has nodes)
  *   POST /noxio/jobs               submit { model, prompt | messages, title?, priority?, fallbackModel?, background?, task? }
  *   GET  /noxio/jobs               ?status=a,b&limit=n
@@ -23,6 +24,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { UI_HTML } from './ui';
+import { CHAT_HTML } from './chat-page';
 import { KeepAwake } from '../nodes/keep-awake';
 import { AnthropicStream, estimateTokens, toAnthropicMessage, toChatRequestFromMessages } from './anthropic';
 import type { NoxioConfig } from '../kernel/config';
@@ -174,16 +176,18 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   router.on('GET', '/health', (_req, res) => sendJson(res, 200, { ok: true, nodeId: config.nodeId, version: VERSION }), true);
 
   // The status page. Public HTML; everything it shows comes from token-checked calls.
-  const ui = (_req: unknown, res: http.ServerResponse) => {
+  const page = (html: string) => (_req: unknown, res: http.ServerResponse) => {
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
       'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:",
       'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
     });
-    res.end(UI_HTML);
+    res.end(html);
   };
+  const ui = page(UI_HTML);
   router.on('GET', '/ui', ui as any, true);
   router.on('GET', '/', ui as any, true);
+  router.on('GET', '/chat', page(CHAT_HTML) as any, true);
 
   router.on('GET', '/noxio/status', async (_req, res) => {
     const claude = registry.get('claude')?.status?.();

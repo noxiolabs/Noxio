@@ -54,7 +54,7 @@ textarea { min-height:70px; resize:vertical; }
 </head>
 <body>
 <main>
-  <h1>Noxio <small id="who"></small></h1>
+  <h1>Noxio <small id="who"></small> <a href="/chat" style="margin-left:auto;font-size:14px;font-weight:400;color:var(--acc)">Chat →</a></h1>
   <div id="login" class="card" hidden>
     <p>Paste this machine's token (run <code>noxio token</code>), or open the link that <code>noxio ui</code> prints.</p>
     <div class="row"><input id="tok" class="grow" type="password" placeholder="token"><button class="primary" id="save">Save</button></div>
