@@ -23,11 +23,39 @@ One OpenAI-compatible API (`POST /v1/chat/completions`, `GET /v1/models`) for ev
 
 Any OpenAI client works: point it at `http://<hub>:11200/v1` with the token as the API key.
 
+**Anthropic format.** `POST /v1/messages` speaks the Anthropic Messages API (text, images, tools, streaming), so Claude Code and the Anthropic SDKs can run on these models too. The token works as `ANTHROPIC_AUTH_TOKEN` (or `x-api-key`):
+
+```
+ANTHROPIC_BASE_URL=http://127.0.0.1:11200 ANTHROPIC_AUTH_TOKEN=$(noxio token) \
+ANTHROPIC_MODEL=qwen3.5-35b-heretic@xwin ANTHROPIC_DEFAULT_HAIKU_MODEL=orchestrator claude
+```
+
+Claude Code's system prompt and tools take ~20k tokens, so give the model a context to match (`models.<name>.numCtx`); small models with a short context ignore most of it.
+
+## Status page
+
+`GET /ui` on any machine: its machines (and for a hub, the PC and each system on it), Claude's state, the job list, live output of any job, approve/cancel, and a box to queue a job. `noxio ui` prints the link with the token in it; the page keeps the token in the browser and sends it with every call.
+
 ## Jobs
 
 `POST /noxio/jobs { model, prompt | messages, title?, priority?, fallbackModel? }`. Each job keeps every event (`GET /noxio/jobs/:id/events?after=<seq>&follow=1`, NDJSON), so a dropped connection resumes where it stopped. A job that's waiting always says why ("waiting for xubuntu to finish 1 job").
 
 CLI: `noxio run MODEL "prompt" --wait`, `noxio jobs`, `noxio jobs watch ID`, `noxio jobs approve ID`, `noxio chat`.
+
+### Task jobs (try and fail)
+
+For work a local model can grind through: you give instructions, the starting files and a **check command** that exits 0 when the work is right. The model edits files in a private work folder (`<home>/work/<job id>`) and runs the check, again and again, until it passes or runs out of attempts (`maxAttempts`, default 8).
+
+```
+POST /noxio/jobs { "model": "qwen3.5-35b-heretic@xubuntu",
+  "task": { "instructions": "…", "check": "python -m pytest -q", "files": { "test_x.py": "…" }, "maxAttempts": 8, "escalate": 1 } }
+
+noxio task qwen3.5-35b-heretic@xubuntu --dir ./problem --check "python -m pytest -q" "make the tests pass"
+```
+
+When the model gets stuck (attempts used up, or it gives up), the hub asks Claude for **one hint** and lets it try again, up to `escalate` times (default 1; Claude's background limits apply). The result has `passed`, the files, and the last check output; `noxio task` writes the files to `--out` (never over the input folder). From Claude Code, the MCP tool `noxio_run_task` does the same.
+
+The check runs code the model wrote, so a machine runs tasks only when its config has `"tasks": { "enabled": true }` (off by default). The model can only write inside the work folder and only run your check command, but that command can do anything the Noxio user can: enable tasks on a lab machine, under a user without admin rights.
 
 ## Nodes and slots
 
@@ -54,7 +82,7 @@ A **slot** is one machine that runs one system at a time (one PC with Windows + 
 }
 ```
 
-On a node, run Noxio **inside your desktop session** (at logon, not as a system service) so it can see keyboard/mouse idle time. On Linux it uses `xprintidle` when installed.
+Noxio reads how long you've been away from the machine: on Windows from the input timer (inside your session) or `quser` (as a service), on Linux from `xprintidle`, GNOME's idle monitor or logind. A system with nobody logged in counts as idle, so a node can run as a boot-time service.
 
 **Uncensored models** run only where allowed: `allowUncensored` on the machine itself, and per node in the hub's `nodes`. Models are recognised by name (abliterated, heretic, uncensored) or `models.<name>.uncensored`.
 
@@ -72,7 +100,7 @@ Claude runs through the official Claude Code CLI (`claude -p`), using your subsc
 claude mcp add noxio -- noxio mcp --url http://<hub>:11200 --token <hub token>
 ```
 
-Tools: `noxio_models`, `noxio_status`, `noxio_run`, `noxio_submit_job`, `noxio_job`, `noxio_jobs`, `noxio_cancel_job`. Approving jobs and switching machines are deliberately not exposed.
+Tools: `noxio_models`, `noxio_status`, `noxio_run`, `noxio_run_task`, `noxio_submit_job`, `noxio_job`, `noxio_jobs`, `noxio_cancel_job`. Approving jobs and switching machines are deliberately not exposed.
 
 ## Plugins
 
