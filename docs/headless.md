@@ -30,7 +30,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:11200 ANTHROPIC_AUTH_TOKEN=$(noxio token) \
 ANTHROPIC_MODEL=qwen3.5-35b-heretic@xwin ANTHROPIC_DEFAULT_HAIKU_MODEL=orchestrator claude
 ```
 
-Claude Code's system prompt and tools take ~20k tokens, so give the model a context to match (`models.<name>.numCtx`); small models with a short context ignore most of it.
+Claude Code's system prompt and tools take ~20k tokens. Noxio raises Ollama's context automatically for long prompts (up to `ollama.maxAutoCtx`, default 32k; or set `models.<name>.numCtx`). Tested: Claude Code with Qwen3.5-35B-A3B on a 16GB GPU read a file, edited it with its Edit tool and answered, in ~11s warm. Claude Code warns that it doesn't know the model's context window; see its docs on custom model ids.
 
 ## Status page
 
@@ -82,7 +82,13 @@ A **slot** is one machine that runs one system at a time (one PC with Windows + 
 }
 ```
 
-Noxio reads how long you've been away from the machine: on Windows from the input timer (inside your session) or `quser` (as a service), on Linux from `xprintidle`, GNOME's idle monitor or logind. A system with nobody logged in counts as idle, so a node can run as a boot-time service.
+**Models on nodes.** `noxio pull MODEL@NODE --as SHORTNAME` downloads a model into that node's Ollama through the hub, with progress. Nodes that start Ollama themselves (`ollama.manage`) keep models where `ollama.modelsDir` says, so systems sharing a disk can share models.
+
+**Sleep.** While a machine runs a job or a download, Noxio keeps it awake (Windows: the system-required execution state; Linux: a logind sleep inhibitor) and lets it sleep normally afterwards. Windows' idle sleep doesn't count a busy GPU as activity, so without this an unattended PC falls asleep mid-job. A Linux node running as a system user needs a polkit rule to hold sleep off (see below).
+
+**Running a node unattended.** Start it at boot as a service. If it runs task jobs, give it its own user without admin rights (Windows: a standard local user with "log on as a batch job"; Linux: a system user, `NoNewPrivileges`, `ProtectSystem`, plus a polkit rule allowing it `org.freedesktop.login1.inhibit-block-sleep`), since task checks run model-written code with that user's rights.
+
+Noxio reads how long you've been away from the machine: on Windows from the input timer (inside your session) or `quser` (as a service), on Linux from `xprintidle`, GNOME's idle monitor or logind. A system with nobody logged in (only SSH sessions, or the login screen) counts as idle, so a node can run as a boot-time service.
 
 **Uncensored models** run only where allowed: `allowUncensored` on the machine itself, and per node in the hub's `nodes`. Models are recognised by name (abliterated, heretic, uncensored) or `models.<name>.uncensored`.
 
