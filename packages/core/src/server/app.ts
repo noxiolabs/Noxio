@@ -8,7 +8,7 @@
  * Noxio:
  *   GET  /health                   open; liveness only
  *   GET  /noxio/status             this machine (+ hub view when it has nodes)
- *   POST /noxio/jobs               submit { model, prompt | messages, title?, priority?, fallbackModel?, background? }
+ *   POST /noxio/jobs               submit { model, prompt | messages, title?, priority?, fallbackModel?, background?, task? }
  *   GET  /noxio/jobs               ?status=a,b&limit=n
  *   GET  /noxio/jobs/:id
  *   GET  /noxio/jobs/:id/events    ?after=seq&follow=1  (NDJSON; resume after a drop with ?after=)
@@ -134,7 +134,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   for (const p of plugins.providers) registry.add(p);
 
   const store = new JobStore(path.join(home, 'jobs'));
-  const manager = new JobManager(config, store, registry, { log, pollMs: opts.pollMs });
+  const manager = new JobManager(config, store, registry, { log, pollMs: opts.pollMs, workDir: path.join(home, 'work') });
   for (const pc of plugins.powerControllers) manager.addPowerController(pc);
 
   const activity = new ActivityMonitor();
@@ -263,6 +263,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
       priority: b.priority === 'urgent' ? 'urgent' : 'normal',
       background: b.background !== false,
       fallbackModel: b.fallbackModel,
+      task: b.task,
       origin: b.origin ?? `api:${req.ip}`,
     });
     sendJson(res, 201, job);
@@ -271,7 +272,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   router.on('GET', '/noxio/jobs', (req, res) => {
     const status = req.query.get('status')?.split(',').filter(Boolean) as any;
     const limit = Number(req.query.get('limit') ?? 50);
-    const jobs = store.list({ status, limit }).map(({ request, completion, ...rest }) => ({ ...rest, text: rest.text && rest.text.length > 500 ? `${rest.text.slice(0, 500)}…` : rest.text }));
+    const jobs = store.list({ status, limit }).map(({ request, completion, task, taskResult, ...rest }) => ({ ...rest, text: rest.text && rest.text.length > 500 ? `${rest.text.slice(0, 500)}…` : rest.text }));
     sendJson(res, 200, { data: jobs });
   });
 

@@ -38,6 +38,7 @@ function jobView(job: any, offset = 0) {
   return {
     id: job.id, status: job.status, reason: job.reason, model: job.model, node: job.node, title: job.title,
     note: job.note, error: job.error,
+    ...(job.taskResult ? { passed: job.taskResult.passed, check_runs: job.taskResult.attempts, hints: job.task?.hints } : {}),
     result: text === undefined ? undefined : clip(text.slice(offset)),
   };
 }
@@ -92,6 +93,38 @@ const TOOLS: Tool[] = [
     run: async (a, c) => {
       const job = await c.post('/noxio/jobs', { model: a.model, prompt: a.prompt, system: a.system, title: a.title, fallbackModel: a.fallback_model, priority: a.priority, origin: 'mcp' });
       return { id: job.id, status: job.status };
+    },
+  },
+  {
+    name: 'noxio_run_task',
+    description: [
+      'Hand try-and-fail coding work to a local model: it edits files in a private work folder and runs your check command until the check exits 0 (or it runs out of attempts).',
+      'You write: clear instructions, the starting files (include the test file), and a check command (e.g. "python -m pytest -q" or "node test.js").',
+      "When it's stuck, Noxio asks Claude for one hint and lets it try again (escalate, default 1).",
+      'Runs only on machines with tasks enabled (xwin/xubuntu); queues like any job, so it may wait for the PC. Returns the job id unless wait_seconds > 0; the result has passed, the changed files and the last check output.',
+    ].join(' '),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        model: { type: 'string', description: 'e.g. qwen3.5-35b-heretic@xubuntu' },
+        instructions: { type: 'string' },
+        check: { type: 'string', description: 'shell command run in the work folder; exit 0 = done' },
+        files: { type: 'object', additionalProperties: { type: 'string' }, description: 'path → content' },
+        max_attempts: { type: 'number', description: 'check runs per round, default 8' },
+        check_timeout_seconds: { type: 'number', description: 'default 120' },
+        escalate: { type: 'number', description: 'how many times to ask Claude for a hint when stuck (default 1, 0 = never)' },
+        title: { type: 'string' },
+        wait_seconds: { type: 'number', description: 'wait this long for the result (max 1800); default 0' },
+      },
+      required: ['model', 'instructions', 'check'],
+    },
+    run: async (a, c) => {
+      const job = await c.post('/noxio/jobs', {
+        model: a.model, title: a.title ?? 'task from Claude', origin: 'mcp', background: true,
+        task: { instructions: a.instructions, check: a.check, files: a.files, maxAttempts: a.max_attempts, checkTimeoutSeconds: a.check_timeout_seconds, escalate: a.escalate },
+      });
+      const wait = Math.min(Number(a.wait_seconds) || 0, 1800);
+      return jobView(wait ? await waitFor(c, job.id, wait) : job);
     },
   },
   {

@@ -8,6 +8,8 @@
  *   noxio models
  *   noxio chat [MODEL]                   chat (default: the orchestrator, model 'noxio')
  *   noxio run MODEL PROMPT… [--wait] [--title T] [--urgent] [--fallback MODEL]
+ *   noxio task MODEL --check CMD [--dir DIR] [--out DIR] [--attempts N] [--escalate N] INSTRUCTIONS…
+ *                                        try-and-fail loop: a local model edits DIR's files until CMD exits 0
  *   noxio jobs [list|show|watch|cancel|approve] [ID]
  *   noxio pc [status|on|off|switch] [OS] [--yes]
  *   noxio mcp                            MCP server on stdio (for Claude Code)
@@ -22,6 +24,7 @@ import readline from 'readline';
 import fs from 'fs';
 import { loadConfig, noxioHome, ConfigError } from '../kernel/config';
 import { NoxioClient, findServer } from './client';
+import { collectFiles } from '../tasks/runner';
 
 const VERSION: string = (() => {
   try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')).version; } catch { return '0.0.0'; }
@@ -39,7 +42,7 @@ function parse(argv: string[]) {
     if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split('=', 2);
       if (v !== undefined) flags[k] = v;
-      else if (['url', 'token', 'config', 'title', 'fallback', 'limit'].includes(k) && argv[i + 1] !== undefined) flags[k] = argv[++i];
+      else if (['url', 'token', 'config', 'title', 'fallback', 'limit', 'check', 'dir', 'out', 'attempts', 'escalate'].includes(k) && argv[i + 1] !== undefined) flags[k] = argv[++i];
       else flags[k] = true;
     } else pos.push(a);
   }
@@ -142,6 +145,41 @@ async function main(): Promise<void> {
       });
       console.log(`job ${bold(job.id)} queued (${job.model})`);
       if (flags.wait) await watch(c, job.id);
+      return;
+    }
+
+    case 'task': {
+      const [model, ...words] = pos;
+      if (!model || !words.length || typeof flags.check !== 'string') {
+        throw new Error('usage: noxio task MODEL --check "CMD" [--dir DIR] [--out DIR] [--attempts N] [--escalate N] INSTRUCTIONS…');
+      }
+      const files = typeof flags.dir === 'string' ? collectFiles(path.resolve(flags.dir)) : undefined;
+      const c = client();
+      const job = await c.post('/noxio/jobs', {
+        model, title: flags.title ?? `task: ${words.join(' ').slice(0, 40)}`, origin: 'cli',
+        task: {
+          instructions: words.join(' '), check: flags.check, files,
+          maxAttempts: flags.attempts ? Number(flags.attempts) : undefined,
+          escalate: flags.escalate !== undefined ? Number(flags.escalate) : undefined,
+        },
+      });
+      console.log(`task ${bold(job.id)} queued (${job.model}${files ? `, ${Object.keys(files).length} files` : ''})`);
+      if (flags.wait === false || flags['no-wait']) return;
+      await watch(c, job.id);
+      const done = await c.get(`/noxio/jobs/${job.id}`);
+      const r = done.taskResult;
+      if (r) {
+        // Never writes over the input folder: results go to --out (default ./noxio-task-<id>).
+        const out = path.resolve(typeof flags.out === 'string' ? flags.out : `noxio-task-${job.id}`);
+        for (const [rel, content] of Object.entries(r.files as Record<string, string>)) {
+          const full = path.resolve(out, rel);
+          if (!full.startsWith(out + path.sep)) continue;
+          fs.mkdirSync(path.dirname(full), { recursive: true });
+          fs.writeFileSync(full, content);
+        }
+        console.log(`${r.passed ? 'passed' : 'NOT passed'}; files in ${out}`);
+        if (!r.passed) process.exitCode = 2;
+      }
       return;
     }
 

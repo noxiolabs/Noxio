@@ -11,6 +11,7 @@ import fs from 'fs';
 import path from 'path';
 import { EventEmitter } from 'events';
 import type { ChatCompletion, ChatRequest, ChunkDelta } from '../providers/types';
+import type { TaskResult, TaskSpec } from '../tasks/runner';
 
 export type JobStatus = 'queued' | 'waiting' | 'needs-approval' | 'running' | 'done' | 'failed' | 'cancelled';
 export const FINISHED: JobStatus[] = ['done', 'failed', 'cancelled'];
@@ -49,6 +50,9 @@ export interface Job {
   error?: string;
   /** Anything the reader should know about the answer, e.g. "answered by a local model: Claude was limited". */
   note?: string;
+  /** Task jobs: the try-and-fail spec, and the last round's result. */
+  task?: TaskSpec;
+  taskResult?: TaskResult;
   seq: number;
 }
 
@@ -65,6 +69,7 @@ export interface NewJob {
   background?: boolean;
   fallbackModel?: string;
   origin?: string;
+  task?: TaskSpec;
 }
 
 function newJobId(): string {
@@ -128,6 +133,7 @@ export class JobStore extends EventEmitter {
       fallbackModel: input.fallbackModel,
       attempts: 0,
       origin: input.origin,
+      task: input.task,
       createdAt: now,
       updatedAt: now,
       seq: 0,

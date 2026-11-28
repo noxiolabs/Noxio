@@ -24,6 +24,8 @@ import { FINISHED, JobStore, type Job, type NewJob } from './store';
 import { NodeClient, NodeUnreachable, type NodeStatus } from '../nodes/client';
 import type { PowerController } from '../nodes/power';
 import { decideSlot, type ActiveNodeView, type SlotJob } from './slot-policy';
+import { hintPrompt, runTask, taskReport, type TaskSpec } from '../tasks/runner';
+import path from 'path';
 
 export interface SubmitInput {
   model: string;
@@ -36,6 +38,8 @@ export interface SubmitInput {
   background?: boolean;
   fallbackModel?: string;
   origin?: string;
+  /** A try-and-fail task instead of a single prompt (see tasks/runner.ts). */
+  task?: TaskSpec;
 }
 
 interface SlotState {
@@ -67,7 +71,7 @@ export class JobManager {
     private config: NoxioConfig,
     readonly store: JobStore,
     private registry: ProviderRegistry,
-    private opts: { localConcurrency?: number; log?: (m: string) => void; pollMs?: number } = {},
+    private opts: { localConcurrency?: number; log?: (m: string) => void; pollMs?: number; workDir?: string } = {},
   ) {
     for (const n of config.nodes) this.nodes.set(n.id, new NodeClient(n));
     for (const s of config.slots) {
@@ -88,6 +92,13 @@ export class JobManager {
 
   /** Validates and queues a job. Throws (with an HTTP status) when it can't ever run. */
   async submit(input: SubmitInput): Promise<Job> {
+    if (input.task) {
+      const t = input.task;
+      if (typeof t.instructions !== 'string' || !t.instructions.trim()) throw new ProviderError('task.instructions is required', 400, 'invalid_request');
+      if (typeof t.check !== 'string' || !t.check.trim()) throw new ProviderError('task.check is required (a command that exits 0 when the task is done)', 400, 'invalid_request');
+      if (t.files && (typeof t.files !== 'object' || Object.values(t.files).some((v) => typeof v !== 'string'))) throw new ProviderError('task.files must map paths to text', 400, 'invalid_request');
+      if (!input.messages && !input.prompt) input = { ...input, prompt: t.instructions };
+    }
     const messages = input.messages ?? [
       ...(input.system ? [{ role: 'system' as const, content: input.system }] : []),
       { role: 'user' as const, content: input.prompt ?? '' },
@@ -100,6 +111,12 @@ export class JobManager {
     const node = resolved.kind === 'node' ? resolved.node : LOCAL;
     const target = resolved.model;
     this.assertAllowed(node, target);
+    if (input.task && node === LOCAL && !this.config.tasks?.enabled) {
+      throw new ProviderError(`task jobs are off on '${this.config.nodeId}' (they run model-written code); set tasks.enabled in its config`, 403, 'not_allowed');
+    }
+    if (input.task && node === LOCAL && this.registry.get('claude')?.handles?.(target)) {
+      throw new ProviderError('task jobs run on local models; Claude is used for hints (task.escalate)', 400, 'invalid_request');
+    }
     if (input.fallbackModel) {
       const fb = await this.registry.resolve(input.fallbackModel, [...this.nodes.keys()]);
       if (fb.kind === 'node') this.assertAllowed(fb.node, fb.model);
@@ -116,6 +133,7 @@ export class JobManager {
       background: input.background,
       fallbackModel: input.fallbackModel,
       origin: input.origin,
+      task: input.task,
     } satisfies NewJob);
     this.kick();
     return job;
@@ -256,6 +274,23 @@ export class JobManager {
     try {
       const resolved = await this.registry.resolve(job.target);
       if (resolved.kind !== 'local') throw new ProviderError(`'${job.target}' is not a local model`, 400);
+      if (job.task) {
+        const result = await runTask(job.task, {
+          provider: resolved.provider,
+          model: resolved.model,
+          workDir: path.join(this.opts.workDir ?? 'work', job.id),
+          signal: ctrl.signal,
+          request: { think: job.request.think, temperature: job.request.temperature },
+          progress: (text) => this.store.delta(job.id, { content: text }),
+        });
+        const report = taskReport(result, job.task);
+        this.finish(job.id, {
+          id: `task-${job.id}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: resolved.model,
+          choices: [{ index: 0, message: { role: 'assistant', content: report }, finish_reason: 'stop' }],
+          noxio: { provider: resolved.provider.id, node: this.config.nodeId, task: result },
+        });
+        return;
+      }
       const completion = await resolved.provider.chat({ ...job.request, model: resolved.model }, {
         signal: ctrl.signal,
         background: job.background,
@@ -298,13 +333,67 @@ export class JobManager {
 
   private finish(id: string, completion: ChatCompletion): void {
     const job = this.store.get(id)!;
+    const taskResult = completion?.noxio?.task;
+    if (job.task && taskResult) {
+      this.store.update(id, { taskResult });
+      if (this.canEscalate(job, taskResult)) { void this.escalate(id); return; }
+    }
     const text = completion.choices?.[0]?.message?.content;
     this.store.append(id, 'done', { completion });
     this.store.update(id, {
       status: 'done', reason: undefined, completion,
-      text: typeof text === 'string' && text.length >= (job.text?.length ?? 0) ? text : job.text,
+      // Task jobs: the report replaces the progress log. Chats: keep the longer of streamed and final text.
+      text: typeof text === 'string' && (job.task || text.length >= (job.text?.length ?? 0)) ? text : job.text,
     });
     setTimeout(() => this.store.release(id), 60_000).unref?.();
+  }
+
+  /** A stuck task gets a hint from Claude (if it has escalations left and Claude has room). */
+  private canEscalate(job: Job, r: NonNullable<Job['taskResult']>): boolean {
+    if (r.passed || !job.task) return false;
+    if ((job.task.hints?.length ?? 0) >= (job.task.escalate ?? 1)) return false;
+    // Only the machine that has Claude escalates (the hub); a node just reports "not passed".
+    const claude = this.registry.get('claude');
+    return !!claude && this.config.claude.enabled && claude.status?.().state === 'available';
+  }
+
+  private async escalate(id: string): Promise<void> {
+    const job = this.store.get(id)!;
+    const spec = job.task!;
+    const r = job.taskResult!;
+    this.store.update(id, { reason: 'stuck; asking Claude for a hint' });
+    this.store.append(id, 'note', { message: `not passed after ${r.attempts} check runs; asking Claude for a hint` });
+    let hint = '';
+    try {
+      const resolved = await this.registry.resolve('claude');
+      if (resolved.kind !== 'local') throw new Error('claude is not available here');
+      const c = await resolved.provider.chat({ model: resolved.model, messages: [{ role: 'user', content: hintPrompt(spec, r) }] }, { background: true });
+      const t = c.choices?.[0]?.message?.content;
+      hint = typeof t === 'string' ? t.trim() : '';
+    } catch (err) {
+      this.store.append(id, 'note', { message: `no hint: ${(err as Error).message}` });
+    }
+    const cur = this.store.get(id)!;
+    if (FINISHED.includes(cur.status)) return;
+    if (!hint) {
+      // Finish with what the model got (escalate is used up so finish() won't loop).
+      this.store.update(id, { task: { ...spec, escalate: spec.hints?.length ?? 0 } });
+      this.finish(id, this.taskCompletion(cur));
+      return;
+    }
+    this.store.delta(id, { content: `\nhint from Claude: ${hint}\n` });
+    this.store.update(id, {
+      task: { ...spec, files: r.files, hints: [...(spec.hints ?? []), hint] },
+      status: 'queued', reason: 'trying again with a hint from Claude', attempts: 0, remote: undefined,
+    });
+  }
+
+  private taskCompletion(job: Job): ChatCompletion {
+    return {
+      id: `task-${job.id}`, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model: job.target,
+      choices: [{ index: 0, message: { role: 'assistant', content: taskReport(job.taskResult!, job.task!) }, finish_reason: 'stop' }],
+      noxio: { provider: 'task', task: job.taskResult },
+    };
   }
 
   private fail(id: string, message: string): void {
@@ -332,6 +421,7 @@ export class JobManager {
         title: job.title,
         background: job.background,
         priority: job.priority,
+        task: job.task ? { ...job.task, escalate: 0 } : undefined,
         origin: `hub:${this.config.nodeId}:${job.id}`,
       });
       this.store.update(job.id, { remote: { node: client.id, jobId: remoteId, seq: 0 } });

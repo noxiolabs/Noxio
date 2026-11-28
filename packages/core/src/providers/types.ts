@@ -79,7 +79,7 @@ export interface ChatCompletion {
   choices: { index: number; message: ChatMessage & { reasoning?: string }; finish_reason: FinishReason }[];
   usage?: Usage;
   /** Noxio extension: which provider/node answered, and why (e.g. a fallback). */
-  noxio?: { provider: string; node?: string; note?: string };
+  noxio?: { provider: string; node?: string; note?: string; task?: import('../tasks/runner').TaskResult };
 }
 
 export interface ModelInfo {

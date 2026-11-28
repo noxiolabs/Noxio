@@ -102,6 +102,15 @@ export interface NoxioConfig {
   plugins: (string | { path: string; options?: Record<string, unknown> })[];
   /** Whether this machine, as a node, accepts uncensored models. */
   allowUncensored: boolean;
+  /**
+   * Task jobs (try-and-fail coding loops) run model-written code through the
+   * submitter's check command, so they are off unless enabled for this machine.
+   */
+  tasks: {
+    enabled: boolean;
+    /** Model for tasks that don't name one. Default: the node's defaultModel / orchestrator model. */
+    model?: string;
+  };
   /** The chat model behind the virtual model id 'noxio'. */
   orchestrator: {
     model: string;
@@ -138,6 +147,7 @@ export function defaultConfig(): NoxioConfig {
     slots: [],
     plugins: [],
     allowUncensored: false,
+    tasks: { enabled: false },
     orchestrator: { model: 'orchestrator', maxToolRounds: 6 },
   };
 }
