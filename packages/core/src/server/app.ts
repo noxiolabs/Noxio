@@ -150,9 +150,13 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   async function listModels(): Promise<ModelInfo[]> {
     const local = await registry.allModels();
     const remote = await Promise.all([...manager.nodes.values()].map(async (n) => {
-      if (!manager.nodeMaybeUp(n.id)) return nodeModelCache(n.id);
+      if (!(await manager.nodeMaybeUp(n.id))) return nodeModelCache(n.id);
       try {
-        const models = await n.models();
+        // A system that may be off shouldn't hold up the whole list.
+        const models = await Promise.race([
+          n.models(),
+          new Promise<never>((_, reject) => setTimeout(() => reject(new Error('slow')), 2500).unref?.()),
+        ]);
         settings.set(`nodeModels.${n.id}`, models);
         return models;
       } catch {

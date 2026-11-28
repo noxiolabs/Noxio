@@ -519,10 +519,12 @@ export class JobManager {
   }
 
   /** False when the node's machine is known to be off or running another system (no point calling it). */
-  nodeMaybeUp(id: string): boolean {
+  async nodeMaybeUp(id: string): Promise<boolean> {
     const slotId = this.nodes.get(id)?.cfg.slot;
     const slot = slotId ? this.slots.get(slotId) : undefined;
-    if (!slot || slot.transitioning) return true;
+    if (!slot) return true;
+    await this.refreshSlot(slot); // cached for 15s
+    if (slot.transitioning) return true;
     return slot.power === 'unknown' || slot.power === id;
   }
 
