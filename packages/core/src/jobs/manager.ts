@@ -61,6 +61,10 @@ export class JobManager {
   private power = new Map<string, PowerController>();
   private aborts = new Map<string, AbortController>();
   private followers = new Set<string>();
+  /** Task jobs waiting for Claude's hint: nothing may finish, follow or escalate them meanwhile. */
+  private escalating = new Set<string>();
+  /** Hint calls go to Claude one at a time, like the Claude lane. */
+  private hintQueue: Promise<unknown> = Promise.resolve();
   private timer?: NodeJS.Timeout;
   private ticking = false;
   private again = false;
@@ -217,7 +221,7 @@ export class JobManager {
     const open = this.store.list({ status: ['queued', 'waiting', 'needs-approval', 'running'] });
 
     // Remote jobs that are running but nobody is following (after a restart or a drop).
-    for (const j of open) if (j.status === 'running' && j.remote && !this.followers.has(j.id)) void this.followRemote(j);
+    for (const j of open) if (j.status === 'running' && j.remote && !this.followers.has(j.id) && !this.escalating.has(j.id)) void this.followRemote(j);
 
     // Jobs whose wait-until has passed become queued again.
     for (const j of open) {
@@ -334,6 +338,7 @@ export class JobManager {
   }
 
   private finish(id: string, completion: ChatCompletion): void {
+    if (this.escalating.has(id)) return; // a late copy of the round that is being escalated
     const job = this.store.get(id)!;
     const taskResult = completion?.noxio?.task;
     if (job.task && taskResult) {
@@ -353,6 +358,7 @@ export class JobManager {
   /** A stuck task gets a hint from Claude (if it has escalations left and Claude has room). */
   private canEscalate(job: Job, r: NonNullable<Job['taskResult']>): boolean {
     if (r.passed || !job.task) return false;
+    if (this.escalating.has(job.id)) return false;
     if ((job.task.hints?.length ?? 0) >= (job.task.escalate ?? 1)) return false;
     // Only the machine that has Claude escalates (the hub); a node just reports "not passed".
     const claude = this.registry.get('claude');
@@ -360,20 +366,30 @@ export class JobManager {
   }
 
   private async escalate(id: string): Promise<void> {
+    if (this.escalating.has(id)) return;
+    this.escalating.add(id);
     const job = this.store.get(id)!;
     const spec = job.task!;
     const r = job.taskResult!;
-    this.store.update(id, { reason: 'stuck; asking Claude for a hint' });
+    // Drop the finished node round now, so nothing follows it again while Claude thinks.
+    this.store.update(id, { reason: 'stuck; asking Claude for a hint', remote: undefined });
     this.store.append(id, 'note', { message: `not passed after ${r.attempts} check runs; asking Claude for a hint` });
     let hint = '';
     try {
-      const resolved = await this.registry.resolve('claude');
-      if (resolved.kind !== 'local') throw new Error('claude is not available here');
-      const c = await resolved.provider.chat({ model: resolved.model, messages: [{ role: 'user', content: hintPrompt(spec, r) }] }, { background: true });
-      const t = c.choices?.[0]?.message?.content;
-      hint = typeof t === 'string' ? t.trim() : '';
+      const ask = async () => {
+        const resolved = await this.registry.resolve('claude');
+        if (resolved.kind !== 'local') throw new Error('claude is not available here');
+        const c = await resolved.provider.chat({ model: resolved.model, messages: [{ role: 'user', content: hintPrompt(spec, r) }] }, { background: true });
+        const t = c.choices?.[0]?.message?.content;
+        return typeof t === 'string' ? t.trim() : '';
+      };
+      const p = this.hintQueue.then(ask, ask);
+      this.hintQueue = p.catch(() => {});
+      hint = await p;
     } catch (err) {
       this.store.append(id, 'note', { message: `no hint: ${(err as Error).message}` });
+    } finally {
+      this.escalating.delete(id);
     }
     const cur = this.store.get(id)!;
     if (FINISHED.includes(cur.status)) return;
@@ -440,7 +456,7 @@ export class JobManager {
 
   /** Copies a node job's events into the hub job until it finishes; resumes by seq after drops. */
   private async followRemote(job: Job): Promise<void> {
-    if (this.followers.has(job.id) || !job.remote) return;
+    if (this.followers.has(job.id) || this.escalating.has(job.id) || !job.remote) return;
     const client = this.nodes.get(job.remote.node);
     if (!client) { this.fail(job.id, `node '${job.remote.node}' is no longer configured`); return; }
     this.followers.add(job.id);

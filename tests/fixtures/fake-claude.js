@@ -13,6 +13,8 @@ const now = Math.floor(Date.now() / 1000);
 let prompt = '';
 process.stdin.on('data', (d) => { prompt += d; });
 process.stdin.on('end', () => {
+  // Tests count calls through this file (one line per call).
+  if (process.env.FAKE_CLAUDE_LOG) require('fs').appendFileSync(process.env.FAKE_CLAUDE_LOG, `${mode}\n`);
   out({ type: 'system', subtype: 'init', model: 'claude-fake-1', apiKeySource: 'none' });
   if (mode === 'hang') { setInterval(() => {}, 1000); return; }
   if (mode === 'limit') {

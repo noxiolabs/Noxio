@@ -162,6 +162,45 @@ describe('task jobs', () => {
   });
 });
 
+describe('task jobs on a node', () => {
+  it('asks Claude exactly once when a remote task is stuck (regression: the hub re-followed the finished round and asked ~40 times)', async () => {
+    const nodeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'nx-task-node-'));
+    const node = await createCore(mergeConfig(defaultConfig(), {
+      nodeId: 'lab2', server: { host: '127.0.0.1', port: 0 }, token: 'node-token-0123456789abc', ollama: { url: 'http://127.0.0.1:9' },
+      openaiCompat: [{ id: 'stub', url: `http://127.0.0.1:${model.address().port}` }], claude: { enabled: false }, tasks: { enabled: true },
+    }), nodeHome, { noActivity: true, log: () => {}, pollMs: 100 });
+    const log = path.join(nodeHome, 'claude-calls.log');
+    process.env.FAKE_CLAUDE_LOG = log;
+    const hub = await createCore(mergeConfig(defaultConfig(), {
+      nodeId: 'hub', server: { host: '127.0.0.1', port: 0 }, token: TOKEN, ollama: { url: 'http://127.0.0.1:9' },
+      claude: { enabled: true, command: process.execPath, commandArgs: [FAKE_CLAUDE], timeoutSeconds: 5 },
+      nodes: [{ id: 'lab2', url: `http://127.0.0.1:${node.servers[0].address().port}`, token: 'node-token-0123456789abc' }],
+    }), fs.mkdtempSync(path.join(os.tmpdir(), 'nx-task-hub-')), { noActivity: true, log: () => {}, pollMs: 50 });
+    try {
+      const hb = `http://127.0.0.1:${hub.servers[0].address().port}`;
+      const h = { authorization: `Bearer ${TOKEN}`, 'content-type': 'application/json' };
+      const job = await (await fetch(`${hb}/noxio/jobs`, { method: 'POST', headers: h, body: JSON.stringify({
+        model: 'stub/stubborn@lab2', task: { instructions: 'make add.js add two numbers', check: CHECK, maxAttempts: 2, escalate: 1 },
+      }) })).json();
+      let j;
+      for (let i = 0; i < 300; i++) {
+        j = await (await fetch(`${hb}/noxio/jobs/${job.id}`, { headers: h })).json();
+        if (['done', 'failed', 'cancelled'].includes(j.status)) break;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      await new Promise((r) => setTimeout(r, 500)); // let any stray escalation show up
+      expect(j.status).toBe('done');
+      expect(j.task.hints).toHaveLength(1);
+      expect(j.taskResult.passed).toBe(true);
+      expect(fs.readFileSync(log, 'utf8').trim().split('\n')).toHaveLength(1);
+    } finally {
+      delete process.env.FAKE_CLAUDE_LOG;
+      await hub.close();
+      await node.close();
+    }
+  }, 30000);
+});
+
 describe('work folder', () => {
   it("can't be escaped", () => {
     const dir = path.join(os.tmpdir(), 'nx-wd');
