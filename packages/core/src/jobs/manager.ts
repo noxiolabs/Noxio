@@ -71,7 +71,7 @@ export class JobManager {
     private config: NoxioConfig,
     readonly store: JobStore,
     private registry: ProviderRegistry,
-    private opts: { localConcurrency?: number; log?: (m: string) => void; pollMs?: number; workDir?: string } = {},
+    private opts: { localConcurrency?: number; log?: (m: string) => void; pollMs?: number; workDir?: string; keepAwake?: { acquire(k: string): void; release(k: string): void } } = {},
   ) {
     for (const n of config.nodes) this.nodes.set(n.id, new NodeClient(n));
     for (const s of config.slots) {
@@ -271,6 +271,7 @@ export class JobManager {
     const ctrl = new AbortController();
     this.aborts.set(job.id, ctrl);
     this.store.update(job.id, { status: 'running', reason: undefined, attempts: job.attempts + 1 });
+    this.opts.keepAwake?.acquire(job.id);
     try {
       const resolved = await this.registry.resolve(job.target);
       if (resolved.kind !== 'local') throw new ProviderError(`'${job.target}' is not a local model`, 400);
@@ -314,6 +315,7 @@ export class JobManager {
       }
       this.fail(job.id, e.message ?? String(err));
     } finally {
+      this.opts.keepAwake?.release(job.id);
       this.aborts.delete(job.id);
       this.kick();
     }

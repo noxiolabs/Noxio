@@ -22,6 +22,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { UI_HTML } from './ui';
+import { KeepAwake } from '../nodes/keep-awake';
 import { AnthropicStream, estimateTokens, toAnthropicMessage, toChatRequestFromMessages } from './anthropic';
 import type { NoxioConfig } from '../kernel/config';
 import { createFileStore } from '../kernel/file-store';
@@ -138,7 +139,8 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   for (const p of plugins.providers) registry.add(p);
 
   const store = new JobStore(path.join(home, 'jobs'));
-  const manager = new JobManager(config, store, registry, { log, pollMs: opts.pollMs, workDir: path.join(home, 'work') });
+  const keepAwake = new KeepAwake(log);
+  const manager = new JobManager(config, store, registry, { log, pollMs: opts.pollMs, workDir: path.join(home, 'work'), keepAwake });
   for (const pc of plugins.powerControllers) manager.addPowerController(pc);
 
   const activity = new ActivityMonitor();
@@ -188,6 +190,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
       nodeId: config.nodeId,
       version: VERSION,
       jobs: manager.localCounts(),
+      keepAwake: keepAwake.active,
       activity: activity.current(),
       allowUncensored: config.allowUncensored,
       providers: { claude: claude ?? null, ollama: ollamaProc ? { managed: ollamaProc.state, error: ollamaProc.lastError } : { managed: false } },
@@ -401,6 +404,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     // Never run the scheduler without the API (e.g. another copy already holds the port).
     manager.stop();
     activity.stop();
+    keepAwake.stop();
     servers.forEach((s) => s.close());
     await ollamaProc?.stop();
     releaseLock();
@@ -412,6 +416,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     async close() {
       manager.stop();
       activity.stop();
+      keepAwake.stop();
       for (const p of plugins.plugins) await p.deactivate?.();
       await ollamaProc?.stop();
       await Promise.all(servers.map((s) => new Promise<void>((r) => { s.closeAllConnections?.(); s.close(() => r()); })));
