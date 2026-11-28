@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { parseQuser, parseLoginctlShow, linuxIdleFrom, NOBODY_IDLE_SECONDS } from '../packages/core/dist/nodes/activity';
+import { parseQuser, parseLoginctlShow, linuxIdleFrom, parseMutterIdle, NOBODY_IDLE_SECONDS } from '../packages/core/dist/nodes/activity';
 
 const HEAD = ' USERNAME              SESSIONNAME        ID  STATE   IDLE TIME  LOGON TIME';
 
@@ -54,6 +54,12 @@ describe('Linux sessions', () => {
 
   it('prefers xprintidle when it works', () => {
     expect(linuxIdleFrom([desk()], 42_000, now)).toBe(42);
+  });
+
+  it("reads GNOME's idle monitor", () => {
+    expect(parseMutterIdle('(uint64 326903,)\n')).toBe(326903);
+    expect(parseMutterIdle('Error: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown')).toBeNull();
+    expect(parseMutterIdle(null)).toBeNull();
   });
 
   it('falls back to the idle hint', () => {

@@ -99,9 +99,15 @@ export function parseLoginctlShow(id: string, out: string): LinuxSession {
   };
 }
 
+/** Parses `gdbus call … GetIdletime` output, e.g. "(uint64 326903,)", to milliseconds. */
+export function parseMutterIdle(out: string | null): number | null {
+  const m = out?.match(/uint64\s+(\d+)/);
+  return m ? Number(m[1]) : null;
+}
+
 /**
  * Decides idle seconds from the local graphical sessions. `xprintidleMs` is
- * the X server's own reading when available (most reliable).
+ * the desktop's own reading (xprintidle or GNOME's idle monitor) when available (most reliable).
  */
 export function linuxIdleFrom(sessions: LinuxSession[], xprintidleMs: number | null, nowMs: number): number | null {
   const desk = sessions.filter((s) => (s.type === 'x11' || s.type === 'wayland') && !s.remote && s.active);
@@ -131,6 +137,10 @@ async function linuxIdleSeconds(): Promise<number | null> {
     // Works when Noxio runs as the desktop user (uses ~/.Xauthority).
     const r = await exec('xprintidle', [], 4000, { ...process.env, DISPLAY: process.env.DISPLAY || desk.display || ':0' });
     if (r && r.code === 0 && Number.isFinite(Number(r.stdout.trim()))) xMs = Number(r.stdout.trim());
+    // GNOME (X11 or Wayland): Mutter's own idle monitor. The logind IdleHint only
+    // flips after the screen-blank delay, so it reads "active" for the first minutes away.
+    if (xMs === null) xMs = parseMutterIdle(await run('gdbus', ['call', '--session', '--dest', 'org.gnome.Mutter.IdleMonitor',
+      '--object-path', '/org/gnome/Mutter/IdleMonitor/Core', '--method', 'org.gnome.Mutter.IdleMonitor.GetIdletime']));
   }
   return linuxIdleFrom(sessions, xMs, Date.now());
 }
