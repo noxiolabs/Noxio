@@ -18,6 +18,23 @@ export interface OllamaOptions {
   numCtx?: number;
   models?: Record<string, ModelConfig>;
   id?: string;
+  /** Largest context picked automatically for long prompts (when no numCtx is set). Default 32768. */
+  maxAutoCtx?: number;
+}
+
+/**
+ * A context size for requests too long for Ollama's default (e.g. Claude Code's
+ * ~20k-token system prompt), or undefined to leave Ollama's default. Rounded up
+ * to 8k/16k/32k… so the model isn't reloaded for every small change in length.
+ */
+export function autoNumCtx(req: ChatRequest, max: number): number | undefined {
+  const chars = JSON.stringify(req.messages).length + (req.tools ? JSON.stringify(req.tools).length : 0);
+  const prompt = Math.ceil(chars / 3.5);
+  if (prompt <= 3000) return undefined;
+  const need = prompt + Math.min(req.max_tokens ?? 2048, 8192);
+  let ctx = 8192;
+  while (ctx < need && ctx < max) ctx *= 2;
+  return Math.min(ctx, max);
 }
 
 interface OllamaMessage {
@@ -93,7 +110,7 @@ export function createOllamaProvider(opts: OllamaOptions): Provider {
       if (req.max_tokens !== undefined) options.num_predict = req.max_tokens;
       if (req.seed !== undefined) options.seed = req.seed;
       if (req.stop !== undefined) options.stop = Array.isArray(req.stop) ? req.stop : [req.stop];
-      const numCtx = mc.numCtx ?? opts.numCtx;
+      const numCtx = mc.numCtx ?? opts.numCtx ?? autoNumCtx(req, opts.maxAutoCtx ?? 32768);
       if (numCtx) options.num_ctx = numCtx;
 
       let format: unknown;

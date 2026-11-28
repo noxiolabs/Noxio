@@ -68,7 +68,10 @@ export interface NoxioConfig {
   ollama: {
     url: string;
     keepAlive?: string;
+    /** Context for every request. Unset: Ollama's default, raised automatically for long prompts up to maxAutoCtx. */
     numCtx?: number;
+    /** Cap for the automatic context (default 32768). Lower it on small GPUs. */
+    maxAutoCtx?: number;
     /** Start and keep `ollama serve` running if nothing answers at `url` (machines that boot unattended). */
     manage?: boolean;
     /** The ollama binary for `manage` (default 'ollama' on PATH). */

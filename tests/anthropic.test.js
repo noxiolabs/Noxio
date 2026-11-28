@@ -81,3 +81,14 @@ describe('response', () => {
     expect(ev[9][1].delta.stop_reason).toBe('tool_use');
   });
 });
+
+describe('automatic context size', async () => {
+  const { autoNumCtx } = await import('../packages/core/dist/providers/ollama');
+  it("leaves short prompts to Ollama's default and rounds long ones up", () => {
+    const msg = (n) => ({ model: 'm', messages: [{ role: 'user', content: 'x'.repeat(n) }] });
+    expect(autoNumCtx(msg(100), 32768)).toBeUndefined();
+    expect(autoNumCtx({ ...msg(70_000), max_tokens: 1000 }, 32768)).toBe(32768);
+    expect(autoNumCtx({ ...msg(20_000), max_tokens: 1000 }, 32768)).toBe(8192);
+    expect(autoNumCtx({ ...msg(400_000) }, 16384)).toBe(16384);
+  });
+});

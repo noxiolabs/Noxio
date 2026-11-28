@@ -119,7 +119,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   }
 
   const registry = new ProviderRegistry();
-  registry.add(createOllamaProvider({ url: config.ollama.url, keepAlive: config.ollama.keepAlive, numCtx: config.ollama.numCtx, models: config.models }));
+  registry.add(createOllamaProvider({ url: config.ollama.url, keepAlive: config.ollama.keepAlive, numCtx: config.ollama.numCtx, maxAutoCtx: config.ollama.maxAutoCtx, models: config.models }));
   for (const oc of config.openaiCompat) registry.add(createOpenAICompatProvider(oc));
   if (config.claude.enabled) {
     registry.add(createClaudeCodeProvider({
