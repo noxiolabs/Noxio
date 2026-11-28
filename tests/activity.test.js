@@ -52,6 +52,13 @@ describe('Linux sessions', () => {
     expect(linuxIdleFrom([], null, now)).toBe(NOBODY_IDLE_SECONDS);
   });
 
+  it('the login screen (GDM greeter) is not a person', () => {
+    const greeter = parseLoginctlShow('c1', 'Type=x11\nActive=yes\nRemote=no\nClass=greeter\nIdleHint=yes\nIdleSinceHint=1795848590802855\n');
+    expect(greeter.class).toBe('greeter');
+    expect(linuxIdleFrom([greeter, { id: '23', type: 'tty', active: true, remote: true, class: 'user' }], null, now)).toBe(NOBODY_IDLE_SECONDS);
+    expect(linuxIdleFrom([desk({ class: 'user' })], 5000, now)).toBe(5);
+  });
+
   it('prefers xprintidle when it works', () => {
     expect(linuxIdleFrom([desk()], 42_000, now)).toBe(42);
   });

@@ -87,7 +87,10 @@ function parseQuserIdle(v: string): number | null {
   return ((Number(m[1] ?? 0) * 24 + Number(m[2] ?? 0)) * 60 + Number(m[3])) * 60;
 }
 
-export interface LinuxSession { id: string; type: string; active: boolean; remote: boolean; display?: string; idleHint?: boolean; idleSinceUs?: number }
+export interface LinuxSession { id: string; type: string; active: boolean; remote: boolean; display?: string; idleHint?: boolean; idleSinceUs?: number; /** 'user', or 'greeter' / 'lock-screen' / 'background' / 'manager' */ class?: string }
+
+/** A person's desktop at this machine (not SSH, not the login screen). */
+const isDesk = (s: LinuxSession) => (s.type === 'x11' || s.type === 'wayland') && !s.remote && s.active && (!s.class || s.class === 'user');
 
 /** `loginctl show-session ID -p …` output → session fields. */
 export function parseLoginctlShow(id: string, out: string): LinuxSession {
@@ -96,6 +99,7 @@ export function parseLoginctlShow(id: string, out: string): LinuxSession {
     id, type: kv.Type ?? '', active: kv.Active === 'yes', remote: kv.Remote === 'yes', display: kv.Display || undefined,
     idleHint: kv.IdleHint === undefined ? undefined : kv.IdleHint === 'yes',
     idleSinceUs: kv.IdleSinceHint ? Number(kv.IdleSinceHint) : undefined,
+    class: kv.Class || undefined,
   };
 }
 
@@ -110,7 +114,7 @@ export function parseMutterIdle(out: string | null): number | null {
  * the desktop's own reading (xprintidle or GNOME's idle monitor) when available (most reliable).
  */
 export function linuxIdleFrom(sessions: LinuxSession[], xprintidleMs: number | null, nowMs: number): number | null {
-  const desk = sessions.filter((s) => (s.type === 'x11' || s.type === 'wayland') && !s.remote && s.active);
+  const desk = sessions.filter(isDesk);
   if (!desk.length) return NOBODY_IDLE_SECONDS;
   if (xprintidleMs !== null) return Math.floor(xprintidleMs / 1000);
   const s = desk[0];
@@ -128,10 +132,10 @@ async function linuxIdleSeconds(): Promise<number | null> {
   }
   const ids = list.split('\n').map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
   const sessions = await Promise.all(ids.map(async (id) => {
-    const out = await run('loginctl', ['show-session', id, '-p', 'Type', '-p', 'Active', '-p', 'Remote', '-p', 'Display', '-p', 'IdleHint', '-p', 'IdleSinceHint']);
+    const out = await run('loginctl', ['show-session', id, '-p', 'Type', '-p', 'Active', '-p', 'Remote', '-p', 'Display', '-p', 'IdleHint', '-p', 'IdleSinceHint', '-p', 'Class']);
     return parseLoginctlShow(id, out ?? '');
   }));
-  const desk = sessions.find((s) => (s.type === 'x11' || s.type === 'wayland') && !s.remote && s.active);
+  const desk = sessions.find(isDesk);
   let xMs: number | null = null;
   if (desk) {
     // Works when Noxio runs as the desktop user (uses ~/.Xauthority).
