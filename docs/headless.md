@@ -36,6 +36,8 @@ Claude Code's system prompt and tools take ~20k tokens. Noxio raises Ollama's co
 
 `GET /ui` on any machine: its machines (and for a hub, the PC and each system on it), Claude's state, the job list, live output of any job, approve/cancel, and a box to queue a job. `noxio ui` prints the link with the token in it; the page keeps the token in the browser and sends it with every call.
 
+`GET /chat` is a chat page that works on a phone: talk to `noxio` (the orchestrator, which can check and switch the PC and send jobs) or pick any model. Chats stay in that browser. To use it away from home, add the machine's Tailscale address to `server.host` and the phone's Tailscale address to `allowedClients`, then open `http://<tailscale address>:11200/chat` and paste the token once (or add `#token=…` to the link). "Add to home screen" makes it open like an app.
+
 ## Jobs
 
 `POST /noxio/jobs { model, prompt | messages, title?, priority?, fallbackModel? }`. Each job keeps every event (`GET /noxio/jobs/:id/events?after=<seq>&follow=1`, NDJSON), so a dropped connection resumes where it stopped. A job that's waiting always says why ("waiting for xubuntu to finish 1 job").
