@@ -221,14 +221,26 @@ export async function runTask(spec: TaskSpec, o: TaskRunOptions): Promise<TaskRe
   let last: { code: number | null; output: string } = { code: null, output: '' };
   let summary = '';
   let nudges = 0;
+  let badCalls = 0;
   const maxRounds = maxAttempts * 6 + 4;
 
   for (let round = 0; round < maxRounds; round++) {
     if (o.signal?.aborted) throw new Error('cancelled');
-    const completion: ChatCompletion = await o.provider.chat(
-      { think: false, ...(o.request ?? {}), model: o.model, messages, tools: TOOLS },
-      { signal: o.signal, background: true },
-    );
+    let completion: ChatCompletion;
+    try {
+      completion = await o.provider.chat(
+        { think: false, ...(o.request ?? {}), model: o.model, messages, tools: TOOLS },
+        { signal: o.signal, background: true },
+      );
+    } catch (err) {
+      // The engine rejected a malformed tool call (e.g. cut-off JSON in a long write_file):
+      // that's the model's mistake, so tell it and let it try again, a few times.
+      const msg = (err as Error).message ?? '';
+      if (o.signal?.aborted || !/tool call|arguments|JSON/i.test(msg) || ++badCalls > 3) throw err;
+      say(`model sent a broken tool call (${msg.slice(0, 120)}); asking it to retry\n`);
+      messages.push({ role: 'user', content: `Your last tool call was rejected: ${msg.slice(0, 300)}. Send it again with valid JSON arguments. For long files, keep each write_file under ~300 lines.` });
+      continue;
+    }
     const msg = completion.choices?.[0]?.message;
     const calls = msg?.tool_calls ?? [];
     const text = typeof msg?.content === 'string' ? msg.content : '';

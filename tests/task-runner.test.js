@@ -26,6 +26,7 @@ const CHECK = `node -e "process.exit(require('./add.js')(2, 3) === 5 ? 0 : 1)"`;
  *  - 'fixer':    writes the buggy file, checks, sees the failure, writes the fix, checks.
  *  - 'stubborn': keeps writing the buggy file, unless the prompt carries a hint.
  */
+let flakyFailed = false;
 function startModel() {
   const call = (name, args) => ({ id: `c${Math.random().toString(36).slice(2, 7)}`, type: 'function', function: { name, arguments: JSON.stringify(args) } });
   const decide = (model, messages) => {
@@ -40,13 +41,20 @@ function startModel() {
   const srv = http.createServer((req, res) => {
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ data: [{ id: 'fixer' }, { id: 'stubborn' }] }));
+      res.end(JSON.stringify({ data: [{ id: 'fixer' }, { id: 'stubborn' }, { id: 'flaky' }] }));
       return;
     }
     let body = '';
     req.on('data', (d) => { body += d; });
     req.on('end', () => {
       const b = JSON.parse(body);
+      if (b.model === 'flaky' && !flakyFailed) {
+        flakyFailed = true;
+        res.writeHead(500, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'llama-server returned invalid tool call arguments for "write_file": unexpected end of JSON input' } }));
+        return;
+      }
+      if (b.model === 'flaky') b.model = 'fixer';
       const c = decide(b.model, b.messages);
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = (delta, finish = null) => res.write(`data: ${JSON.stringify({ id: 'x', object: 'chat.completion.chunk', created: 0, model: b.model, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
@@ -137,6 +145,13 @@ describe('task jobs', () => {
     expect(job.taskResult.passed).toBe(false);
     expect(job.text).toMatch(/^NOT PASSED \(2 check runs\)/);
     expect(job.text).toContain('last check output');
+  });
+
+  it('lets the model retry after the engine rejects a broken tool call', async () => {
+    const { body } = await api('/noxio/jobs', { method: 'POST', body: JSON.stringify({ model: 'stub/flaky', task: { instructions: 'make add.js add two numbers', check: CHECK, escalate: 0 } }) });
+    const job = await waitJob(body.id);
+    expect(job.status).toBe('done');
+    expect(job.taskResult.passed).toBe(true);
   });
 
   it('validates the task', async () => {
