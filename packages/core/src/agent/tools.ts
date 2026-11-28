@@ -2,7 +2,7 @@
  * @file tools.ts
  * @description The orchestrator's tools. Names and argument shapes match the
  * ones the orchestrator model was evaluated with (pc_power, send_job, ask_claude,
- * get_status), plus get_job / list_jobs.
+ * get_status), plus get_job / list_jobs, and web_search / read_page (web-tools.ts).
  *
  * The hard rules live here, in code, because even the best small model
  * sometimes ignores them:
@@ -17,6 +17,7 @@ import type { ToolDef } from '../providers/types';
 import type { JobManager } from '../jobs/manager';
 import type { NoxioConfig } from '../kernel/config';
 import type { ProviderRegistry } from '../providers/registry';
+import { webTools } from './web-tools';
 
 export interface AgentToolContext {
   manager: JobManager;
@@ -195,6 +196,8 @@ export function builtinTools(ctx: AgentToolContext): AgentTool[] {
       }));
     },
   });
+
+  if (ctx.config.orchestrator.webTools !== false) tools.push(...webTools());
 
   return tools;
 }

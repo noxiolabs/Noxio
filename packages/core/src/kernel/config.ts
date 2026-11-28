@@ -118,6 +118,8 @@ export interface NoxioConfig {
   orchestrator: {
     model: string;
     maxToolRounds: number;
+    /** web_search and read_page tools (default on). */
+    webTools?: boolean;
     /** Extra rules appended to the orchestrator's built-in ones. */
     rules?: string[];
     /** Local model for 'laptop' jobs when none is named. Default: the orchestrator model. */

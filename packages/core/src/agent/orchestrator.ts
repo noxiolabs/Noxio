@@ -24,6 +24,7 @@ const RULES = [
   'Destructive or ambiguous requests: ask the user first.',
   'Status below may be stale. Call get_status when the user asks about the current state.',
   'After sending a job, tell the user its id and that results appear in the job list (noxio jobs).',
+  'Questions about current facts, news, prices or anything you are unsure of: web_search, read the best pages with read_page, then answer briefly and list the links you used. Never invent links. For long, deep research, send_job it to a PC model or ask_claude.',
 ];
 
 function describeMachines(ctx: AgentToolContext): string {
