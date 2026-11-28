@@ -528,7 +528,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
       const provider       = store.get('settings.chat.provider', 'ollama');
       const customEndpoint = store.get('settings.chat.customEndpoint', 'http://localhost:1234');
       if (provider === 'custom') {
-        return await openaiCompat.listModels(customEndpoint);
+        return await openaiCompat.listModels(customEndpoint, store.get('secrets.customApiKey', ''));
       }
       return await ollama.listModels();
     } catch (err) {
@@ -566,7 +566,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
       }
 
       if (provider === 'custom') {
-        await openaiCompat.generateStream(model, messages, toWindow, { systemPrompt }, customEndpoint);
+        await openaiCompat.generateStream(model, messages, toWindow, { systemPrompt }, customEndpoint, store.get('secrets.customApiKey', ''));
       } else {
         await ollama.generateStream(model, messages, toWindow, { systemPrompt, contextWindow, think: thinkingMode, images });
       }
@@ -1101,7 +1101,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
    * @param {{ contextWindow: number, systemPrompt: string }} payload
    * @returns {{ success: boolean, error?: string }}
    */
-  ipcMain.handle('save-chat-settings', (_event, { contextWindow, systemPrompt, provider, customEndpoint } = {}) => {
+  ipcMain.handle('save-chat-settings', (_event, { contextWindow, systemPrompt, provider, customEndpoint, customApiKey } = {}) => {
     try {
       logger.info('IPC: save-chat-settings');
 
@@ -1126,6 +1126,12 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
       };
 
       store.set('settings.chat', chatSettings);
+      // The key lives outside `settings` so get-settings never sends it back to the renderer.
+      // undefined = keep the saved key, '' = remove it.
+      if (typeof customApiKey === 'string') {
+        if (customApiKey.trim()) store.set('secrets.customApiKey', customApiKey.trim());
+        else store.delete('secrets.customApiKey');
+      }
       logger.info(`IPC: chat settings saved — contextWindow: ${ctx}, provider: ${validProvider}, endpoint: ${endpoint}`);
 
       return { success: true };

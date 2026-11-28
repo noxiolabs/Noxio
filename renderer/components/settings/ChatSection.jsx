@@ -24,6 +24,9 @@ export default function ChatSection() {
   const [prompt,         setPrompt]         = useState(chat.systemPrompt);
   const [provider,       setProvider]       = useState(chat.provider ?? 'ollama');
   const [customEndpoint, setCustomEndpoint] = useState(chat.customEndpoint ?? 'http://localhost:1234');
+  // Never loaded back from main: empty means "keep the saved key".
+  const [apiKey,         setApiKey]         = useState('');
+  const [removeKey,      setRemoveKey]      = useState(false);
   const [saving,  setSaving]  = useState(false);
   const [saved,   setSaved]   = useState(false);
   const [error,   setError]   = useState('');
@@ -41,7 +44,10 @@ export default function ChatSection() {
     const systemPrompt   = prompt.trim();
     const endpoint       = customEndpoint.trim() || 'http://localhost:1234';
     try {
-      await window.electronAPI?.saveChatSettings(contextWindow, systemPrompt, provider, endpoint);
+      const key = removeKey ? '' : (apiKey.trim() || undefined);
+      await window.electronAPI?.saveChatSettings(contextWindow, systemPrompt, provider, endpoint, key);
+      setApiKey('');
+      setRemoveKey(false);
       dispatch(updateChatSettings({ contextWindow, systemPrompt, provider, customEndpoint: endpoint }));
       setSaved(true);
       setTimeout(() => setSaved(false), 2000);
@@ -97,8 +103,21 @@ export default function ChatSection() {
               className="bg-card border border-stroke rounded-lg px-3 py-2 text-sm text-fg placeholder-fg-faint focus:outline-none focus:border-accent font-mono"
             />
             <p className="text-xs text-fg-faint">
-              Compatible with LM Studio, Jan, Ollama's OpenAI layer, and any server that implements <code className="text-fg-dim">/v1/chat/completions</code>.
+              Compatible with LM Studio, Jan, Ollama's OpenAI layer, a Noxio hub, and any server that implements <code className="text-fg-dim">/v1/chat/completions</code>.
             </p>
+            <label className="text-xs text-fg-dim mt-2">API key (optional)</label>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => { setApiKey(e.target.value); setRemoveKey(false); }}
+              placeholder="Leave empty to keep the saved key"
+              autoComplete="off"
+              className="bg-card border border-stroke rounded-lg px-3 py-2 text-sm text-fg placeholder-fg-faint focus:outline-none focus:border-accent font-mono"
+            />
+            <label className="flex items-center gap-2 text-xs text-fg-faint">
+              <input type="checkbox" checked={removeKey} onChange={(e) => setRemoveKey(e.target.checked)} />
+              Remove the saved key
+            </label>
           </div>
         )}
       </div>

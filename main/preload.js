@@ -201,10 +201,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * @param {string} systemPrompt
    * @param {'ollama'|'custom'} [provider]
    * @param {string} [customEndpoint]
+   * @param {string} [customApiKey] - undefined keeps the saved key, '' removes it
    * @returns {Promise<{success: boolean, error?: string}>}
    */
-  saveChatSettings: (contextWindow, systemPrompt, provider, customEndpoint) =>
-    ipcRenderer.invoke('save-chat-settings', { contextWindow, systemPrompt, provider, customEndpoint }),
+  saveChatSettings: (contextWindow, systemPrompt, provider, customEndpoint, customApiKey) =>
+    ipcRenderer.invoke('save-chat-settings', { contextWindow, systemPrompt, provider, customEndpoint, customApiKey }),
 
   /**
    * Persists a HuggingFace access token for downloading gated models.

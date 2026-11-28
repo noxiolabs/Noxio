@@ -15,9 +15,15 @@ let _abortController = null;
  * @param {(channel: string, ...args: any[]) => void} [emit] - Receives stream-token and stream-complete
  * @param {{systemPrompt?: string}} options
  * @param {string} baseUrl - e.g. 'http://localhost:1234'
+ * @param {string} [apiKey] - sent as a Bearer token (e.g. a Noxio hub's token)
  * @returns {Promise<void>}
  */
-async function generateStream(model, messages, emit = () => {}, options = {}, baseUrl = 'http://localhost:1234') {
+/** Adds `Authorization: Bearer <key>` when a key is set. */
+function authHeaders(apiKey, extra = {}) {
+  return apiKey ? { ...extra, Authorization: `Bearer ${apiKey}` } : extra;
+}
+
+async function generateStream(model, messages, emit = () => {}, options = {}, baseUrl = 'http://localhost:1234', apiKey = '') {
   if (_abortController) {
     _abortController.abort();
   }
@@ -41,12 +47,17 @@ async function generateStream(model, messages, emit = () => {}, options = {}, ba
     logger.info(`openai-compat: generateStream — model: ${model}, endpoint: ${baseUrl}`);
     const response = await fetch(`${baseUrl}/v1/chat/completions`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: authHeaders(apiKey, { 'Content-Type': 'application/json' }),
       body: JSON.stringify({ model, messages: messagesWithSystem, stream: true }),
       signal,
     });
 
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      const msg = body?.error?.message ?? `HTTP ${response.status}`;
+      emit('stream-error', response.status === 401 ? `${msg} (check the API key in Settings → Chat)` : msg);
+      throw new Error(msg);
+    }
 
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -67,6 +78,7 @@ async function generateStream(model, messages, emit = () => {}, options = {}, ba
 
         try {
           const obj = JSON.parse(trimmed.slice(6));
+          if (obj.error?.message) emit('stream-error', obj.error.message);
           const content = obj.choices?.[0]?.delta?.content;
           if (content) emit('stream-token', content);
         } catch (_) { /* skip malformed lines */ }
@@ -84,13 +96,14 @@ async function generateStream(model, messages, emit = () => {}, options = {}, ba
 /**
  * Lists models available at the given OpenAI-compatible endpoint.
  * @param {string} baseUrl
+ * @param {string} [apiKey]
  * @returns {Promise<Array<{name: string, size: number, modifiedAt: string}>>}
  */
-async function listModels(baseUrl = 'http://localhost:1234') {
+async function listModels(baseUrl = 'http://localhost:1234', apiKey = '') {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
-    const res = await fetch(`${baseUrl}/v1/models`, { signal: controller.signal });
+    const res = await fetch(`${baseUrl}/v1/models`, { signal: controller.signal, headers: authHeaders(apiKey) });
     if (!res.ok) return [];
     const data = await res.json();
     return (data.data ?? []).map((m) => ({ name: m.id, size: 0, modifiedAt: '' }));
