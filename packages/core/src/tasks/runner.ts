@@ -143,13 +143,19 @@ export function collectFiles(dir: string): Record<string, string> {
   return files;
 }
 
+/** The check's environment: Noxio's own Node.js first on PATH, so `node test.js` works on every node. */
+function checkEnv(): NodeJS.ProcessEnv {
+  const key = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') ?? 'PATH';
+  return { ...process.env, [key]: [path.dirname(process.execPath), process.env[key] ?? ''].join(path.delimiter), CI: '1', NO_COLOR: '1' };
+}
+
 /** Runs the check command in the work folder; output is the combined tail. */
 export function runCheck(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal): Promise<{ code: number | null; output: string; timedOut: boolean }> {
   return new Promise((resolve) => {
     let output = '';
     let timedOut = false;
     // Own process group on POSIX so a timeout kills the whole tree (the shell and what it started).
-    const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32', env: { ...process.env, CI: '1', NO_COLOR: '1' } });
+    const child = spawn(command, { cwd, shell: true, windowsHide: true, detached: process.platform !== 'win32', env: checkEnv() });
     const add = (b: Buffer) => { output = (output + b.toString('utf8')).slice(-OUTPUT_TAIL * 2); };
     child.stdout.on('data', add);
     child.stderr.on('data', add);
