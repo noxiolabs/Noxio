@@ -13,9 +13,11 @@
 import { spawn, type ChildProcess } from 'child_process';
 
 const WIN_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
   "Add-Type -Namespace Noxio -Name Power -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint f);'",
   // ES_CONTINUOUS (0x80000000) | ES_SYSTEM_REQUIRED (0x1); the display may still turn off.
-  'if ([Noxio.Power]::SetThreadExecutionState(0x80000001) -eq 0) { exit 3 }',
+  // Written in decimal: PowerShell reads 0x80000001 as a negative int32.
+  'if ([Noxio.Power]::SetThreadExecutionState([uint32]2147483649) -eq 0) { exit 3 }',
   'while ($true) { Start-Sleep -Seconds 3600 }',
 ].join('; ');
 
