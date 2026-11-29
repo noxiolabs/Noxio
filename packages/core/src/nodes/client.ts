@@ -16,6 +16,8 @@ export interface NodeStatus {
   jobs: { running: number; queued: number };
   activity: { gpu: { util: number; utilAvg: number; memUsedMB: number; memTotalMB: number } | null; userIdleSeconds: number | null };
   allowUncensored: boolean;
+  /** The node is holding its machine awake (a job or download is running). */
+  keepAwake?: boolean;
 }
 
 export class NodeUnreachable extends Error {}

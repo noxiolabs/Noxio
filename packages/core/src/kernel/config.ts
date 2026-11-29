@@ -46,6 +46,12 @@ export interface SlotConfig {
   unknownActivity?: 'ask' | 'idle';
   /** GPU use (%) with no Noxio job running that counts as "busy with your own work". Default 20. */
   gpuBusyPercent?: number;
+  /**
+   * Shut the machine down after it has sat idle this long on one of `systems`
+   * (no Noxio jobs, nothing held awake, nobody using it, GPU quiet). For
+   * machines that can be woken from off but not from sleep. Off by default.
+   */
+  idleOff?: { systems: string[]; minutes: number };
 }
 
 export interface ModelConfig {

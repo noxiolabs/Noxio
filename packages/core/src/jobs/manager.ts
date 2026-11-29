@@ -51,6 +51,8 @@ interface SlotState {
   /** After a failed power action, don't retry before this. */
   backoffUntil: number;
   lastError?: string;
+  /** When the slot's machine was first seen idle enough to shut down (idleOff). */
+  idleSince?: number;
 }
 
 const LOCAL = 'local';
@@ -570,7 +572,8 @@ export class JobManager {
     const ids = new Set(this.slotNodes(slot.cfg.id).map((n) => n.id));
     const jobs = open.filter((j) => ids.has(j.node));
     if (!jobs.length && slot.batch) slot.batch = null;
-    if (!jobs.length) return;
+    if (!jobs.length) return this.idleOffCheck(slot, now);
+    slot.idleSince = undefined;
 
     await this.refreshSlot(slot, now);
     const client = this.nodes.get(slot.power);
@@ -642,6 +645,31 @@ export class JobManager {
         slot.powerCheckedAt = 0;
         this.kick();
       });
+  }
+
+  /**
+   * idleOff: shuts the slot's machine down once it has been idle for the set
+   * time on one of the listed systems. Anything unclear (node unreachable, user
+   * activity unknown) counts as not idle.
+   */
+  private async idleOffCheck(slot: SlotState, now: number): Promise<void> {
+    const rule = slot.cfg.idleOff;
+    const pc = this.powerOf(slot);
+    if (!rule || !pc?.powerOff || slot.transitioning) { slot.idleSince = undefined; return; }
+    await this.refreshSlot(slot, now, 60_000);
+    const client = this.nodes.get(slot.power);
+    if (!rule.systems.includes(slot.power) || !client) { slot.idleSince = undefined; return; }
+    const st = await this.nodeStatus(client, now, 30_000);
+    const idle = st?.activity.userIdleSeconds;
+    const busy = !st || st.jobs.running > 0 || st.jobs.queued > 0 || st.keepAwake === true
+      || idle === null || idle === undefined || idle < (slot.cfg.userIdleSeconds ?? 600)
+      || (st.activity.gpu?.utilAvg ?? 0) >= (slot.cfg.gpuBusyPercent ?? 20);
+    if (busy) { slot.idleSince = undefined; return; }
+    slot.idleSince ??= now;
+    if (now - slot.idleSince < rule.minutes * 60_000) return;
+    slot.idleSince = undefined;
+    this.log(`slot ${slot.cfg.id}: ${slot.power} idle for ${rule.minutes} min, shutting it down`);
+    void this.runPower(slot, () => pc.powerOff!(), 'off');
   }
 
   /**
