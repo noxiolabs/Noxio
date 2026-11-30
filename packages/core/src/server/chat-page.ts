@@ -4,7 +4,9 @@
  * or any model this hub can reach, from a phone or another computer. One
  * self-contained page like /ui. The page is public; the chat calls need the
  * token, read once from `#token=…` and kept in localStorage (shared with /ui).
- * Conversations are kept in this browser's localStorage only.
+ * Conversations are kept in this browser's localStorage only. The 📎 button
+ * uploads a file to the hub (POST /v1/uploads) and adds its path to the
+ * message, so the orchestrator's tools can use it (e.g. a .torrent file).
  */
 
 export const CHAT_HTML = /* html */ `<!doctype html>
@@ -63,7 +65,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   <button class="primary" id="save">Save</button>
 </div>
 <div id="log"></div>
-<form id="f"><textarea id="q" rows="1" placeholder="Message" enterkeyhint="send"></textarea><button class="primary" id="go">Send</button></form>
+<form id="f"><input id="file" type="file" hidden><button type="button" id="att" aria-label="Attach a file" title="Attach a file (e.g. .torrent)">📎</button><textarea id="q" rows="1" placeholder="Message" enterkeyhint="send"></textarea><button class="primary" id="go">Send</button></form>
 <div id="drawer"><div><p><a href="/ui">Status page →</a></p><button id="clear" style="margin-bottom:10px">Delete all chats</button><div id="convs"></div></div></div>
 <script>
 (() => {
@@ -140,6 +142,21 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   $('f').onsubmit = (e) => { e.preventDefault(); if (busy) { busy.abort(); return; } const t = $('q').value.trim(); if (!t) return; $('q').value = ''; $('q').style.height = ''; send(t); };
   $('q').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('f').requestSubmit(); } };
   $('q').oninput = () => { const q = $('q'); q.style.height = ''; q.style.height = q.scrollHeight + 'px'; };
+  $('att').onclick = () => $('file').click();
+  $('file').onchange = async () => {
+    const f = $('file').files[0]; $('file').value = '';
+    if (!f) return;
+    const q = $('q'); const was = $('att').textContent; $('att').textContent = '…'; $('att').disabled = true;
+    try {
+      const r = await fetch('/v1/uploads?name=' + encodeURIComponent(f.name), { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/octet-stream' }, body: f });
+      if (r.status === 401) { showLogin(); return; }
+      const b = await r.json().catch(() => null);
+      if (!r.ok) throw new Error(b?.error?.message || 'HTTP ' + r.status);
+      q.value = (q.value.trim() ? q.value.trim() + ' ' : 'Download this: ') + '(attached file: ' + b.path + ')';
+      q.oninput(); q.focus();
+    } catch (e) { alert('Upload failed: ' + e.message); }
+    finally { $('att').textContent = was; $('att').disabled = false; }
+  };
   $('new').onclick = () => { fresh(); list(); };
   $('menu').onclick = () => { list(); $('drawer').classList.add('open'); };
   $('drawer').onclick = (e) => { if (e.target === $('drawer')) $('drawer').classList.remove('open'); };

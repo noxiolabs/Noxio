@@ -105,6 +105,21 @@ describe('noxio serve', () => {
     // The inline script must parse (it is a template literal with escapes in it).
     const js = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
     expect(() => new Function(js)).not.toThrow();
+    expect(html).toContain('/v1/uploads');
+  });
+
+  it('saves uploads under <home>/uploads with a safe name, only with the token', async () => {
+    const data = Buffer.from('d8:announce3:urle');
+    expect((await fetch(`${base}/v1/uploads?name=a.torrent`, { method: 'POST', body: data })).status).toBe(401);
+    const r = await fetch(`${base}/v1/uploads?name=${encodeURIComponent('../../evil name?.torrent')}`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: data });
+    const b = await r.json();
+    expect(r.status).toBe(200);
+    expect(path.dirname(b.path)).toBe(path.join(core.home, 'uploads'));
+    expect(path.basename(b.path)).toMatch(/^[a-z0-9]+-evil name_\.torrent$/);
+    expect(fs.readFileSync(b.path).equals(data)).toBe(true);
+    const big = await fetch(`${base}/v1/uploads?name=big.bin`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` }, body: Buffer.alloc(11 * 1024 * 1024) }).catch(() => ({ status: 413 }));
+    expect(big.status).toBe(413);
+    expect((await api('/v1/uploads', { method: 'POST' })).status).toBe(400);
   });
 
   it('speaks the Anthropic Messages format (whole and streamed), with x-api-key auth', async () => {

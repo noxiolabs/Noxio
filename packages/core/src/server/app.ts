@@ -18,6 +18,7 @@
  *   GET  /noxio/jobs/:id/events    ?after=seq&follow=1  (NDJSON; resume after a drop with ?after=)
  *   POST /noxio/jobs/:id/cancel | /approve
  *   POST /noxio/power              { slot?, action: on|off|switch|status, os?, approved? }
+ *   POST /v1/uploads?name=x.torrent  raw body (max 10 MB): saves an attachment on this machine, returns { path }
  */
 
 import http from 'http';
@@ -104,6 +105,21 @@ function acquireLock(home: string): () => void {
     }
   }
   throw new Error(`could not lock ${home}`);
+}
+
+const UPLOAD_MAX = 10 * 1024 * 1024;
+
+function readRaw(req: http.IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []; let size = 0;
+    req.on('data', (c: Buffer) => {
+      size += c.length;
+      if (size > limit) { reject(new HttpError(413, `upload over ${limit / 1024 / 1024} MB`, 'too_large')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
 }
 
 export async function createCore(config: NoxioConfig, home: string, opts: CoreOptions = {}): Promise<Core> {
@@ -440,6 +456,25 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     const action = b.action ?? 'status';
     if (!['on', 'off', 'switch', 'status'].includes(action)) throw new HttpError(400, 'action must be on, off, switch or status', 'invalid_request');
     sendJson(res, 200, await manager.powerAction(slot, action, b.os, b.approved === true));
+  });
+
+  // Attachments from the chat page (e.g. a .torrent file): saved under <home>/uploads so a tool can
+  // read them by path. Raw body, 10 MB cap, files older than 7 days are removed on each upload.
+  const uploads = path.join(home, 'uploads');
+  router.on('POST', '/v1/uploads', async (req, res) => {
+    const name = path.basename(req.query.get('name') || 'file').replace(/[^\w .()-]/g, '_').replace(/^\.+/, '').slice(0, 120) || 'file';
+    const data = await readRaw(req.raw, UPLOAD_MAX);
+    if (!data.length) throw new HttpError(400, 'empty upload', 'invalid_request');
+    fs.mkdirSync(uploads, { recursive: true, mode: 0o700 });
+    const now = Date.now();
+    for (const f of fs.readdirSync(uploads)) {
+      const fp = path.join(uploads, f);
+      try { if (now - fs.statSync(fp).mtimeMs > 7 * 86_400_000) fs.unlinkSync(fp); } catch { /* gone already */ }
+    }
+    const file = path.join(uploads, `${now.toString(36)}-${name}`);
+    fs.writeFileSync(file, data, { mode: 0o600 });
+    log(`upload saved: ${file} (${data.length} bytes)`);
+    sendJson(res, 200, { path: file, name, size: data.length });
   });
 
   for (const r of plugins.routes) router.on(r.method, r.path, r.handler);

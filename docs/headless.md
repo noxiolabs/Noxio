@@ -38,6 +38,8 @@ Claude Code's system prompt and tools take ~20k tokens. Noxio raises Ollama's co
 
 `GET /chat` is a chat page that works on a phone: talk to `noxio` (the orchestrator, which can check and switch the PC and send jobs) or pick any model. Chats stay in that browser. The orchestrator can also research: `web_search` (SearXNG on localhost:8080 if it runs, else DuckDuckGo, else Wikipedia) and `read_page` (public pages only; local and Tailscale addresses are refused). `orchestrator.webTools: false` turns them off. To use it away from home, add the machine's Tailscale address to `server.host` and the phone's Tailscale address to `allowedClients`, then open `http://<tailscale address>:11200/chat` and paste the token once (or add `#token=…` to the link). "Add to home screen" makes it open like an app.
 
+The 📎 button attaches a file: the page uploads it with `POST /v1/uploads?name=<file name>` (raw body, 10 MB max, token required), the hub saves it under `<home>/uploads` (files older than 7 days are removed), and the page adds `(attached file: <path>)` to the message so a tool can open it, e.g. a plugin's download tool with a `.torrent` file.
+
 ## Jobs
 
 `POST /noxio/jobs { model, prompt | messages, title?, priority?, fallbackModel? }`. Each job keeps every event (`GET /noxio/jobs/:id/events?after=<seq>&follow=1`, NDJSON), so a dropped connection resumes where it stopped. A job that's waiting always says why ("waiting for xubuntu to finish 1 job").
