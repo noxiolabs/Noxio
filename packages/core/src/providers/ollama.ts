@@ -11,6 +11,7 @@ import {
   ProviderError, chunk, contentText, looksUncensored, newId,
 } from './types';
 import type { ModelConfig } from '../kernel/config';
+import { ToolTextFilter } from './tool-text';
 
 export interface OllamaOptions {
   url: string;
@@ -150,6 +151,20 @@ export function createOllamaProvider(opts: OllamaOptions): Provider {
 
       let toolIndex = 0;
       let sawTools = false;
+      const emitCall = (name: string, args: string) => {
+        sawTools = true;
+        emit(chunk(cid, req.model, {
+          tool_calls: [{ index: toolIndex++, id: newId('call'), type: 'function', function: { name, arguments: args } }],
+        }));
+      };
+      // Small models sometimes write a tool call out as text; turn those back into real calls.
+      const leak = req.tools?.length ? new ToolTextFilter(req.tools.map((t) => t.function?.name ?? '')) : undefined;
+      const sendText = (text: string, last = false) => {
+        if (!leak) { if (text) emit(chunk(cid, req.model, { content: text })); return; }
+        const shown = last ? leak.push(text) + leak.end() : leak.push(text);
+        if (shown) emit(chunk(cid, req.model, { content: shown }));
+        for (const c of leak.calls.splice(0)) emitCall(c.name, c.arguments);
+      };
       const reader = res.body!.getReader();
       const decoder = new TextDecoder();
       let buf = '';
@@ -167,19 +182,12 @@ export function createOllamaProvider(opts: OllamaOptions): Provider {
           if (obj.error) throw new ProviderError(String(obj.error));
           const msg = obj.message ?? {};
           if (msg.thinking) emit(chunk(cid, req.model, { reasoning: msg.thinking }));
-          if (msg.content) emit(chunk(cid, req.model, { content: msg.content }));
+          if (msg.content) sendText(msg.content);
           for (const tc of msg.tool_calls ?? []) {
-            sawTools = true;
-            emit(chunk(cid, req.model, {
-              tool_calls: [{
-                index: toolIndex++,
-                id: newId('call'),
-                type: 'function',
-                function: { name: tc.function?.name ?? '', arguments: JSON.stringify(tc.function?.arguments ?? {}) },
-              }],
-            }));
+            emitCall(tc.function?.name ?? '', JSON.stringify(tc.function?.arguments ?? {}));
           }
           if (obj.done) {
+            sendText('', true);
             const finish = sawTools ? 'tool_calls' : obj.done_reason === 'length' ? 'length' : 'stop';
             const p = obj.prompt_eval_count ?? 0;
             const c = obj.eval_count ?? 0;
