@@ -130,6 +130,8 @@ export interface NoxioConfig {
     rules?: string[];
     /** Local model for 'laptop' jobs when none is named. Default: the orchestrator model. */
     localJobModel?: string;
+    /** Where the 'auto' model sends real work: a node (its default model) or model@node. Default: the first node with a default model that allows uncensored models. */
+    autoPc?: string;
   };
 }
 

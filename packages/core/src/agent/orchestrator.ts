@@ -38,15 +38,27 @@ function describeMachines(ctx: AgentToolContext): string {
   return lines.join('\n');
 }
 
-export async function systemPrompt(ctx: AgentToolContext): Promise<string> {
+/**
+ * The orchestrator's system prompt. With `handOff` (the chat page) Claude is
+ * reached by handing the chat to it, so the prompt names hand_off instead of
+ * ask_claude (otherwise the model keeps picking ask_claude's background job).
+ */
+export async function systemPrompt(ctx: AgentToolContext, handOff = false): Promise<string> {
   const st = await statusSnapshot(ctx);
   const rules = [...RULES, ...(ctx.config.orchestrator.rules ?? [])];
-  return [
+  const text = [
     "You are the user's orchestrator. You chat with the user (in their language: English, Hindi, Hinglish, …) and get work done by controlling the PC and sending jobs to models.",
     `Models you can send jobs to:\n${describeMachines(ctx)}`,
     `Rules:\n${rules.map((r) => `- ${r}`).join('\n')}`,
     `Current status:\n- PC: ${st.pc}\n- user_active: ${st.user_active}\n- Claude: ${st.claude}\n- jobs: ${st.jobs.running} running, ${st.jobs.queued + st.jobs.waiting} waiting, ${st.jobs.needsApproval} need your OK`,
   ].join('\n\n');
+  if (!handOff) return text;
+  return text
+    .replace('get work done by controlling the PC and sending jobs to models', 'get work done by controlling the PC and handing the chat to bigger models')
+    .replace('Models you can send jobs to:', 'Models you can hand the chat to (hand_off):')
+    .replace(/^- After sending a job.*$/m, '')
+    .replace(/via ask_claude/g, "via hand_off to 'claude'").replace(/call ask_claude/g, 'hand off to Claude').replace(/ask_claude/g, "hand_off to 'claude'")
+    .replace(/send_job it to a PC model or /g, 'hand off to a PC model or ');
 }
 
 /** Handles the user's slash commands. Returns the reply, or null if it isn't one. */
@@ -92,6 +104,14 @@ export interface AgentRunOptions {
   signal?: AbortSignal;
   onChunk?: (c: ChatChunk) => void;
   extraTools?: AgentTool[];
+  /** Checked after each round of tool calls: true ends the turn there (e.g. after a hand-off). */
+  stopAfterTools?: () => boolean;
+  /** The caller offers a hand_off tool (the chat page): ask_claude is left out and the prompt points at hand_off. */
+  handOff?: boolean;
+  /** Built-in tools to leave out of this turn. */
+  withoutTools?: string[];
+  /** Calls to a tool that isn't offered run this one instead (e.g. send_job → hand_off on the chat page). */
+  aliases?: Record<string, string>;
 }
 
 /** Runs one orchestrator turn: model → tools → model … until it answers in text. */
@@ -111,11 +131,11 @@ export async function runAgent(messages: ChatMessage[], ctx: AgentToolContext, o
 
   const resolved = await ctx.registry.resolve(ctx.config.orchestrator.model);
   if (resolved.kind !== 'local') throw new ProviderError(`orchestrator model '${ctx.config.orchestrator.model}' must be on this machine`, 500);
-  const tools = [...builtinTools(ctx), ...(opts.extraTools ?? [])];
+  const tools = [...builtinTools(ctx).filter((t) => !(opts.handOff && t.name === 'ask_claude') && !opts.withoutTools?.includes(t.name)), ...(opts.extraTools ?? [])];
   const defs = toToolDefs(tools);
 
   // Client system messages are kept, after ours.
-  const convo: ChatMessage[] = [{ role: 'system', content: await systemPrompt(ctx) }, ...messages];
+  const convo: ChatMessage[] = [{ role: 'system', content: await systemPrompt(ctx, opts.handOff) }, ...messages];
   const rounds = ctx.config.orchestrator.maxToolRounds;
   for (let round = 0; round <= rounds; round++) {
     const res = await resolved.provider.chat(
@@ -136,7 +156,8 @@ export async function runAgent(messages: ChatMessage[], ctx: AgentToolContext, o
     }
     convo.push({ role: 'assistant', content: msg.content ?? '', tool_calls: calls });
     for (const call of calls) {
-      const tool = tools.find((t) => t.name === call.function.name);
+      const alias = opts.aliases?.[call.function.name];
+      const tool = tools.find((t) => t.name === call.function.name) ?? (alias ? tools.find((t) => t.name === alias) : undefined);
       let args: Record<string, unknown> = {};
       try { args = call.function.arguments ? JSON.parse(call.function.arguments) : {}; } catch { /* model sent bad JSON */ }
       let result: unknown;
@@ -148,6 +169,10 @@ export async function runAgent(messages: ChatMessage[], ctx: AgentToolContext, o
       // Tool activity goes out as reasoning, so clients can show it without it becoming part of the answer.
       send(chunk(id, 'noxio', { reasoning: `→ ${call.function.name}(${JSON.stringify(args)}) = ${shown.length > 300 ? `${shown.slice(0, 300)}…` : shown}\n` }));
       convo.push({ role: 'tool', tool_call_id: call.id, name: call.function.name, content: shown });
+    }
+    if (opts.stopAfterTools?.()) {
+      send(chunk(id, 'noxio', {}, 'stop'));
+      return out.result({ provider: 'noxio' });
     }
   }
   send(chunk(id, 'noxio', { content: '(stopped: too many tool steps in one turn)' }, 'stop'));

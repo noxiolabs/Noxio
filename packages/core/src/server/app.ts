@@ -4,7 +4,9 @@
  *
  * OpenAI-compatible (for Claude Code proxies, OpenCode, chat UIs, scripts):
  *   GET  /v1/models
- *   POST /v1/chat/completions      model = local model | claude[/x] | model@node | noxio
+ *   POST /v1/chat/completions      model = local model | claude[/x] | model@node | noxio | auto
+ *                                  (auto: the laptop model hands real work to the PC's model and the
+ *                                   session stays there; see auto.ts)
  * Noxio:
  *   GET  /health                   open; liveness only
  *   POST /v1/messages              Anthropic Messages format (for Claude Code / Anthropic SDKs)
@@ -19,6 +21,15 @@
  *   POST /noxio/jobs/:id/cancel | /approve
  *   POST /noxio/power              { slot?, action: on|off|switch|status, os?, approved? }
  *   POST /v1/uploads?name=x.torrent  raw body (max 10 MB): saves an attachment on this machine, returns { path }
+ * Chats (the chat page; kept on this machine, see chats/bridge.ts):
+ *   GET  /noxio/chats              list, newest first (no messages)
+ *   POST /noxio/chats              { title?, responder? } new chat
+ *   GET  /noxio/chats/:id          the whole chat
+ *   PATCH /noxio/chats/:id         { title?, responder? }   (responder: noxio | claude | <node> | model@node)
+ *   DELETE /noxio/chats/:id
+ *   POST /noxio/chats/:id/messages { content, to? } adds the message; the reply runs on the hub (202)
+ *   POST /noxio/chats/:id/stop
+ *   GET  /noxio/chats/:id/events   SSE: the chat, then live changes (msg | delta | chat)
  */
 
 import http from 'http';
@@ -36,12 +47,15 @@ import { createOllamaProvider } from '../providers/ollama';
 import { createOpenAICompatProvider } from '../providers/openai-compat';
 import { claudeWorkDir, createClaudeCodeProvider } from '../providers/claude-code';
 import { OllamaProcess } from '../providers/ollama-process';
-import { ProviderError, chunk, type ChatChunk, type ChatCompletion, type ChatRequest, type ModelInfo } from '../providers/types';
+import { ProviderError, chunk, newId, type ChatChunk, type ChatCompletion, type ChatRequest, type ModelInfo } from '../providers/types';
 import { JobStore, FINISHED } from '../jobs/store';
 import { JobManager } from '../jobs/manager';
 import { ActivityMonitor } from '../nodes/activity';
 import { loadPlugins, type PluginHost } from '../plugins/loader';
 import { runAgent } from '../agent/orchestrator';
+import { ChatStore } from '../chats/store';
+import { ChatBridge } from '../chats/bridge';
+import { AUTO_MODEL, AutoRouter, ROUTER_PROMPT, autoSessionKey, textOf } from './auto';
 import type { AgentToolContext } from '../agent/tools';
 import { HttpError, Router, sendJson, startNdjson, startSse, type Req } from './http';
 
@@ -184,7 +198,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
         return nodeModelCache(n.id);
       }
     }));
-    return [{ id: 'noxio', provider: 'noxio' }, ...local, ...remote.flat()];
+    return [{ id: 'noxio', provider: 'noxio' }, { id: AUTO_MODEL, provider: 'noxio' }, ...local, ...remote.flat()];
   }
 
   const router = new Router({ token: config.token, allowedClients: config.allowedClients, log });
@@ -308,20 +322,80 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     }
     // A model on another node: an interactive job, so it queues fairly and shows in the job list.
     const job = await manager.submit({ model: creq.model, messages: creq.messages, request: creq, background: false, origin: `api:${ip}`, title: 'chat' });
-    const id = job.id;
-    onComment?.(`noxio job ${id}`);
+    onComment?.(`noxio job ${job.id}`);
+    return followJob(job.id, creq.model, signal, onChunk, onComment);
+  }
+
+  /**
+   * Streams an interactive job's output as OpenAI chunks until it finishes.
+   * With `onApproval`, a job that stops to ask for the user's OK is left
+   * parked: `onApproval` gets the question and the reply ends there.
+   */
+  async function followJob(id: string, model: string, signal: AbortSignal, onChunk: (c: ChatChunk) => void, onComment?: (t: string) => void,
+    onApproval?: (question: string) => string, after = 0): Promise<ChatCompletion> {
     let failed: string | undefined;
-    await store.follow(id, 0, (ev) => {
-      if (ev.type === 'delta') onChunk(chunk(id, creq.model, ev.data));
-      else if (ev.type === 'status' && ev.data?.reason) onComment?.(ev.data.reason);
-      else if (ev.type === 'note') onComment?.(ev.data?.message ?? '');
-      else if (ev.type === 'done') onChunk(chunk(id, creq.model, {}, ev.data?.completion?.choices?.[0]?.finish_reason ?? 'stop', ev.data?.completion?.usage));
-      else if (ev.type === 'error') failed = ev.data?.message;
-    }, signal);
+    let parked: string | undefined;
+    const ctrl = new AbortController();
+    const relay = () => ctrl.abort();
+    signal.addEventListener('abort', relay);
+    try {
+      await store.follow(id, after, (ev) => {
+        if (ev.type === 'delta') onChunk(chunk(id, model, ev.data));
+        else if (ev.type === 'status' && ev.data?.status === 'needs-approval' && onApproval && !parked) {
+          parked = onApproval(ev.data?.reason ?? 'this needs your OK first');
+          ctrl.abort();
+        } else if (ev.type === 'status' && ev.data?.reason) onComment?.(ev.data.reason);
+        else if (ev.type === 'note') onComment?.(ev.data?.message ?? '');
+        else if (ev.type === 'done') onChunk(chunk(id, model, {}, ev.data?.completion?.choices?.[0]?.finish_reason ?? 'stop', ev.data?.completion?.usage));
+        else if (ev.type === 'error') failed = ev.data?.message;
+      }, ctrl.signal);
+    } finally {
+      signal.removeEventListener('abort', relay);
+    }
+    if (parked !== undefined && !signal.aborted) {
+      onChunk(chunk(id, model, { content: parked }));
+      onChunk(chunk(id, model, {}, 'stop'));
+      return { id, object: 'chat.completion', created: Math.floor(Date.now() / 1000), model, choices: [{ index: 0, message: { role: 'assistant', content: parked }, finish_reason: 'stop' }] };
+    }
     const done = store.get(id)!;
     if (failed || done.status !== 'done') throw new HttpError(502, failed ?? done.error ?? `job ${done.status}`, 'job_failed');
-    return { ...done.completion!, model: creq.model, noxio: { ...(done.completion?.noxio ?? { provider: 'node' }), node: done.node, note: done.note, job: id } as any };
+    return { ...done.completion!, model, noxio: { ...(done.completion?.noxio ?? { provider: 'node' }), node: done.node, note: done.note, job: id } as any };
   }
+
+  /**
+   * The virtual model 'auto' (see auto.ts): picks who answers, shows it as a
+   * reasoning line ("→ model"), then runs the request on the same path as
+   * naming that model directly. Waiting lines also go out as reasoning, so the
+   * client shows them without adding them to the conversation.
+   */
+  async function runAuto(creq: ChatRequest, req: Req, signal: AbortSignal, onChunk: (c: ChatChunk) => void, onComment?: (t: string) => void): Promise<ChatCompletion> {
+    const key = autoSessionKey(req.raw.headers, creq.messages);
+    const d = await auto.route(creq, key);
+    const rid = newId('auto');
+    const say = (t: string) => onChunk(chunk(rid, d.target, { reasoning: t }));
+    if (d.newTurn) say(`→ ${d.target}${d.why === 'sticky' || d.why === 'router' ? '' : ` (${d.why})`}\n`);
+    const routed: ChatRequest = { ...creq, model: d.target, messages: d.messages };
+    const comment = (t: string) => { if (t && !t.startsWith('noxio job ')) say(`${t}\n`); onComment?.(t); };
+    const resolved = await registry.resolve(d.target, [...manager.nodes.keys()]);
+    if (resolved.kind !== 'node') return runChat(routed, req.ip, signal, onChunk, comment);
+    let jobId = d.approveJob && store.get(d.approveJob) && !FINISHED.includes(store.get(d.approveJob)!.status) ? d.approveJob : undefined;
+    // A parked job resumes after its earlier events (the question it already asked).
+    let after = 0;
+    if (jobId) { after = store.get(jobId)!.seq; manager.approve(jobId); say('approved, going ahead\n'); }
+    else {
+      const job = await manager.submit({ model: d.target, messages: routed.messages, request: routed, background: false, origin: `api:${req.ip}`, title: 'opencode' });
+      jobId = job.id;
+    }
+    const parkedJob = jobId;
+    return followJob(jobId, d.target, signal, onChunk, comment, (question) => {
+      auto.park(key, parkedJob, d.target);
+      return `⏸ ${question}\n\nReply **approve** to go ahead, or start your message with **@noxio** to keep this on the laptop.`;
+    }, after);
+  }
+
+  /** Any chat request: 'auto' goes through the router, everything else straight to its model. */
+  const runAny = (creq: ChatRequest, req: Req, signal: AbortSignal, onChunk: (c: ChatChunk) => void, onComment?: (t: string) => void) =>
+    creq.model === AUTO_MODEL ? runAuto(creq, req, signal, onChunk, onComment) : runChat(creq, req.ip, signal, onChunk, onComment);
 
   router.on('POST', '/v1/chat/completions', async (req, res) => {
     const body = await req.body();
@@ -329,7 +403,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     const ctrl = new AbortController();
     res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
     if (!body.stream) {
-      sendJson(res, 200, await runChat(creq, req.ip, ctrl.signal, () => {}));
+      sendJson(res, 200, await runAny(creq, req, ctrl.signal, () => {}));
       return;
     }
     // Errors before the first chunk still get a proper HTTP error.
@@ -337,7 +411,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     const open = () => (sse ??= startSse(res));
     const keepalive = setInterval(() => sse?.comment('waiting'), 15_000);
     try {
-      await runChat(creq, req.ip, ctrl.signal, (c) => open().data(c), (t) => open().comment(t));
+      await runAny(creq, req, ctrl.signal, (c) => open().data(c), (t) => open().comment(t));
       open().done();
     } catch (err) {
       if (!sse) throw err;
@@ -365,7 +439,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     res.on('close', () => { if (!res.writableFinished) ctrl.abort(); });
     if (!body.stream) {
       try {
-        sendJson(res, 200, toAnthropicMessage(await runChat(creq, req.ip, ctrl.signal, () => {}), body.model));
+        sendJson(res, 200, toAnthropicMessage(await runAny(creq, req, ctrl.signal, () => {}), body.model));
       } catch (err) {
         anthropicError(res, (err as any).status ?? 502, (err as Error).message);
       }
@@ -382,7 +456,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     const out = new AnthropicStream(body.model, send);
     const keepalive = setInterval(() => { if (started) send('ping', { type: 'ping' }); }, 15_000);
     try {
-      await runChat(creq, req.ip, ctrl.signal, (c) => out.chunk(c), () => { out.start(); });
+      await runAny(creq, req, ctrl.signal, (c) => out.chunk(c), () => { out.start(); });
       out.end();
       res.end();
     } catch (err) {
@@ -477,6 +551,80 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     sendJson(res, 200, { path: file, name, size: data.length });
   });
 
+  const chats = new ChatStore(path.join(home, 'chats'));
+  const bridge = new ChatBridge({
+    chats, manager, jobs: store, ctx: agentCtx, extraTools: () => plugins.tools,
+    hasClaude: () => !!registry.get('claude'), log,
+  });
+  const laptopModel = () => config.orchestrator.localJobModel ?? config.orchestrator.model;
+  const auto = new AutoRouter({
+    laptop: laptopModel,
+    pc: () => {
+      const want = config.orchestrator.autoPc;
+      if (want) { const t = bridge.resolveTarget(want); return typeof t === 'string' ? t : undefined; }
+      const n = config.nodes.find((x) => x.defaultModel && x.allowUncensored !== false) ?? config.nodes.find((x) => x.defaultModel);
+      return n ? `${n.defaultModel}@${n.id}` : undefined;
+    },
+    resolve: (name) => bridge.resolveTarget(name),
+    classify: async (message, prev) => {
+      const r = await registry.resolve(laptopModel());
+      if (r.kind !== 'local') throw new Error(`laptop model '${laptopModel()}' is not on this machine`);
+      const user = `${prev ? `Previous reply (start): ${prev}\n\n` : ''}New message: ${message}`;
+      const out = await r.provider.chat({ model: r.model, messages: [{ role: 'system', content: ROUTER_PROMPT }, { role: 'user', content: user }], max_tokens: 4, temperature: 0, think: false }, { signal: AbortSignal.timeout(20_000) });
+      return /\bPC\b/i.test(textOf(out.choices[0]?.message?.content ?? '')) ? 'pc' : 'laptop';
+    },
+    cancelJob: (id) => { manager.cancel(id); },
+    settings, log,
+  });
+  const getChat = (req: Req) => {
+    const c = chats.get(req.params.id);
+    if (!c) throw new HttpError(404, `no chat '${req.params.id}'`, 'not_found');
+    return c;
+  };
+  const responderOf = (v: unknown): string | undefined => {
+    if (v === undefined) return undefined;
+    const t = bridge.resolveTarget(String(v));
+    if (typeof t !== 'string') throw new HttpError(400, t.error, 'invalid_request');
+    return t;
+  };
+  router.on('GET', '/noxio/chats', (_req, res) => sendJson(res, 200, { data: chats.list().map((c) => ({ ...c, running: bridge.isRunning(c.id) })) }));
+  router.on('POST', '/noxio/chats', async (req, res) => {
+    const b = await req.body();
+    sendJson(res, 201, chats.create({ title: typeof b.title === 'string' ? b.title.slice(0, 120) : undefined, responder: responderOf(b.responder) }));
+  });
+  router.on('GET', '/noxio/chats/:id', (req, res) => sendJson(res, 200, { ...getChat(req), running: bridge.isRunning(req.params.id) }));
+  router.on('PATCH', '/noxio/chats/:id', async (req, res) => {
+    const c = getChat(req);
+    const b = await req.body();
+    const fields: { title?: string; responder?: string } = {};
+    if (typeof b.title === 'string') fields.title = b.title.slice(0, 120);
+    if (b.responder !== undefined) fields.responder = responderOf(b.responder);
+    const { messages, ...rest } = chats.setChat(c.id, fields, bridge.isRunning(c.id));
+    sendJson(res, 200, rest);
+  });
+  router.on('DELETE', '/noxio/chats/:id', (req, res) => {
+    const c = getChat(req);
+    bridge.stop(c.id);
+    sendJson(res, 200, { deleted: chats.delete(c.id) });
+  });
+  router.on('POST', '/noxio/chats/:id/messages', async (req, res) => {
+    const c = getChat(req);
+    const b = await req.body();
+    if (typeof b.content !== 'string') throw new HttpError(400, 'content is required', 'invalid_request');
+    sendJson(res, 202, bridge.send(c.id, b.content, typeof b.to === 'string' ? b.to : undefined));
+  });
+  router.on('POST', '/noxio/chats/:id/stop', (req, res) => sendJson(res, 200, { stopped: bridge.stop(getChat(req).id) }));
+  router.on('GET', '/noxio/chats/:id/events', (req, res) => {
+    const c = getChat(req);
+    const sse = startSse(res);
+    sse.data({ type: 'snapshot', chat: { ...c, running: bridge.isRunning(c.id) } });
+    const on = (ev: unknown) => sse.data(ev);
+    chats.on(c.id, on);
+    const keepalive = setInterval(() => sse.comment('ping'), 15_000);
+    res.on('close', () => { clearInterval(keepalive); chats.off(c.id, on); });
+  });
+  bridge.resume();
+
   for (const r of plugins.routes) router.on(r.method, r.path, r.handler);
 
   manager.start();
@@ -519,6 +667,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   return {
     config, home, settings, registry, store, manager, plugins, activity, router, servers, log,
     async close() {
+      chats.flush();
       manager.stop();
       activity.stop();
       keepAwake.stop();

@@ -1,15 +1,20 @@
 /**
  * @file chat-page.ts
- * @description The chat page at GET /chat: talk to the orchestrator ('noxio')
- * or any model this hub can reach, from a phone or another computer. One
- * self-contained page like /ui. The page is public; the chat calls need the
- * token, read once from `#token=…` and kept in localStorage (shared with /ui).
- * Conversations are kept in this browser's localStorage only. The 📎 button
- * uploads a file to the hub (POST /v1/uploads) and adds its path to the
- * message, so the orchestrator's tools can use it (e.g. a .torrent file).
+ * @description The chat page at GET /chat, for phones and other computers.
+ * Chats live on the hub (/noxio/chats, see chats/bridge.ts), so every device
+ * sees the same ones and a slow reply still arrives after the page closes.
+ * A chat starts with the orchestrator ('noxio'); when it hands the chat to a
+ * bigger model, that model's answer shows up labelled with its name, and
+ * follow-ups stay with it until the user picks another (picker or @name).
+ * The page is public; its calls need the token, read once from `#token=…`
+ * and kept in localStorage (shared with /ui). The 📎 button uploads a file to
+ * the hub (POST /v1/uploads) and adds its path to the message.
+ *
+ * Written with String.raw so the script's regexes keep their backslashes.
+ * The script must not contain backticks or "${" (it is a template literal).
  */
 
-export const CHAT_HTML = /* html */ `<!doctype html>
+export const CHAT_HTML = String.raw`<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -17,46 +22,64 @@ export const CHAT_HTML = /* html */ `<!doctype html>
 <meta name="theme-color" content="#141413">
 <title>Noxio chat</title>
 <style>
-:root { --bg:#f6f6f4; --card:#fff; --ink:#1b1b1a; --dim:#6b6b66; --line:#e3e2dd; --acc:#3d5afe; --me:#e8ebff; --chip:#efeee9; --bad:#b3261e; }
-@media (prefers-color-scheme: dark) { :root { --bg:#141413; --card:#1d1d1b; --ink:#ecebe6; --dim:#9a9a93; --line:#2e2e2b; --acc:#8c9eff; --me:#262b45; --chip:#2a2a27; --bad:#ff8a80; } }
+:root { --bg:#f6f6f4; --card:#fff; --ink:#1b1b1a; --dim:#6b6b66; --line:#e3e2dd; --acc:#3d5afe; --me:#e8ebff; --chip:#efeee9; --bad:#b3261e; --ok:#1e7d3c; }
+@media (prefers-color-scheme: dark) { :root { --bg:#141413; --card:#1d1d1b; --ink:#ecebe6; --dim:#9a9a93; --line:#2e2e2b; --acc:#8c9eff; --me:#262b45; --chip:#2a2a27; --bad:#ff8a80; --ok:#7bd88f; } }
 * { box-sizing:border-box; }
 html, body { height:100%; }
-body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; display:flex; flex-direction:column; }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; display:flex; flex-direction:column; }
 header { display:flex; gap:8px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); background:var(--card); padding-top:max(10px, env(safe-area-inset-top)); }
-header b { font-size:16px; }
+header .t { flex:1 1 auto; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; cursor:pointer; }
 select, button, textarea, input { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:10px; }
-select { padding:6px 8px; min-width:0; flex:1 1 auto; max-width:260px; }
+select { padding:6px 8px; min-width:0; max-width:46vw; }
 button { padding:7px 12px; cursor:pointer; flex:0 0 auto; }
 button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+button.small { padding:2px 8px; font-size:12.5px; border-radius:8px; }
 a { color:var(--acc); }
-#log { flex:1 1 auto; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
-.msg { max-width:min(760px, 100%); white-space:pre-wrap; word-break:break-word; }
-.msg.user { align-self:flex-end; background:var(--me); padding:8px 12px; border-radius:14px 14px 4px 14px; max-width:85%; }
-.msg.assistant { align-self:flex-start; }
-.msg .tools { color:var(--dim); font-size:12.5px; font-family:ui-monospace, Menlo, Consolas, monospace; border-left:2px solid var(--line); padding-left:8px; margin-bottom:6px; }
-.msg .meta { color:var(--dim); font-size:12px; margin-top:4px; }
-.msg.err { color:var(--bad); }
+#log { flex:1 1 auto; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
+.msg { max-width:min(760px, 100%); word-break:break-word; }
+.msg.user { align-self:flex-end; background:var(--me); padding:8px 12px; border-radius:14px 14px 4px 14px; max-width:85%; white-space:pre-wrap; }
+.msg.assistant { align-self:flex-start; width:100%; }
+.who { display:flex; gap:8px; align-items:center; font-size:12.5px; color:var(--dim); margin-bottom:2px; }
+.who b { color:var(--ink); background:var(--chip); padding:1px 8px; border-radius:999px; font-weight:600; }
+.who .cp { margin-left:auto; }
+.route { font-size:13px; color:var(--dim); margin:4px 0; }
+.route b { color:var(--acc); }
+details.steps { color:var(--dim); font-size:12.5px; margin:2px 0 4px; }
+details.steps div { font-family:ui-monospace, Menlo, Consolas, monospace; white-space:pre-wrap; border-left:2px solid var(--line); padding-left:8px; margin-top:4px; }
+.wait { font-size:13px; color:var(--dim); display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.wait::before { content:""; width:10px; height:10px; border-radius:50%; border:2px solid var(--acc); border-right-color:transparent; animation:spin 0.9s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+.err { color:var(--bad); font-size:13.5px; }
+.body p { margin:0 0 8px; } .body p:last-child { margin-bottom:0; }
+.body h1, .body h2, .body h3, .body h4 { margin:10px 0 6px; line-height:1.3; } .body h1 { font-size:1.25em; } .body h2 { font-size:1.15em; } .body h3, .body h4 { font-size:1.05em; }
+.body ul, .body ol { margin:4px 0 8px; padding-left:22px; }
+.body blockquote { margin:6px 0; padding-left:10px; border-left:3px solid var(--line); color:var(--dim); }
 pre, code { font-family:ui-monospace, Menlo, Consolas, monospace; font-size:13px; }
-pre { background:var(--chip); padding:10px; border-radius:8px; overflow-x:auto; white-space:pre; margin:6px 0; }
+.code { position:relative; margin:6px 0; }
+.code .cp { position:absolute; top:6px; right:6px; }
+pre { background:var(--chip); padding:10px; border-radius:8px; overflow-x:auto; white-space:pre; margin:0; }
 code { background:var(--chip); padding:0 4px; border-radius:4px; }
 pre code { background:none; padding:0; }
 form { display:flex; gap:8px; padding:10px 16px; border-top:1px solid var(--line); background:var(--card); padding-bottom:max(10px, env(safe-area-inset-bottom)); }
 textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-height:42px; }
-.empty { margin:auto; color:var(--dim); text-align:center; max-width:420px; }
+.empty { margin:auto; color:var(--dim); text-align:center; max-width:440px; }
 #login { margin:auto; padding:16px; max-width:460px; width:100%; }
 #login input { width:100%; padding:9px 12px; margin:8px 0; }
-#drawer { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; }
+#drawer { position:fixed; inset:0; background:rgba(0,0,0,.4); display:none; z-index:5; }
 #drawer.open { display:block; }
 #drawer > div { background:var(--card); width:min(320px, 85vw); height:100%; overflow-y:auto; padding:16px; padding-top:max(16px, env(safe-area-inset-top)); }
-#drawer .c { padding:8px 10px; border-radius:8px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#drawer .c { display:flex; gap:6px; align-items:center; padding:7px 8px; border-radius:8px; cursor:pointer; }
+#drawer .c span { flex:1 1 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#drawer .c small { color:var(--dim); }
 #drawer .c.on { background:var(--chip); }
+#drawer .c .x { visibility:hidden; } #drawer .c:hover .x, #drawer .c.on .x { visibility:visible; }
 </style>
 </head>
 <body>
 <header>
-  <button id="menu" aria-label="Conversations">☰</button>
-  <b>Noxio</b>
-  <select id="model" aria-label="Model"><option value="noxio">noxio (orchestrator)</option></select>
+  <button id="menu" aria-label="Chats">☰</button>
+  <span class="t" id="title" title="Rename">Noxio</span>
+  <select id="to" aria-label="Who answers"><option value="noxio">noxio</option></select>
   <button id="new" aria-label="New chat">＋</button>
 </header>
 <div id="login" hidden>
@@ -65,114 +88,250 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   <button class="primary" id="save">Save</button>
 </div>
 <div id="log"></div>
-<form id="f"><input id="file" type="file" hidden><button type="button" id="att" aria-label="Attach a file" title="Attach a file (e.g. .torrent)">📎</button><textarea id="q" rows="1" placeholder="Message" enterkeyhint="send"></textarea><button class="primary" id="go">Send</button></form>
-<div id="drawer"><div><p><a href="/ui">Status page →</a></p><button id="clear" style="margin-bottom:10px">Delete all chats</button><div id="convs"></div></div></div>
+<form id="f"><input id="file" type="file" hidden><button type="button" id="att" aria-label="Attach a file" title="Attach a file">📎</button><textarea id="q" rows="1" placeholder="Message  (@claude, @xwin, @noxio to switch)" enterkeyhint="send"></textarea><button class="primary" id="go">Send</button></form>
+<div id="drawer"><div><p><a href="/ui">Status page →</a></p><div id="convs"></div></div></div>
 <script>
-(() => {
-  const $ = (id) => document.getElementById(id);
-  const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const store = { get(k) { try { return localStorage.getItem(k); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch {} } };
-  const m = location.hash.match(/token=([^&]+)/);
+(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
+  var store = { get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+  var m = location.hash.match(/token=([^&]+)/);
   if (m) { store.set('noxio-token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname); }
-  let token = store.get('noxio-token') || '';
-  let convs = []; try { convs = JSON.parse(store.get('noxio-chats') || '[]'); } catch {}
-  let cur = null, busy = null;
-  const saveConvs = () => store.set('noxio-chats', JSON.stringify(convs.slice(0, 50)));
+  var token = store.get('noxio-token') || '';
+  var chat = null;          // the open chat: { id, title, responder, running, messages }
+  var stream = null;        // AbortController of its event stream
+  var pendingTo = 'noxio';  // who answers a chat that doesn't exist yet
+  var titleBase = document.title;
 
-  // Small, safe Markdown: code blocks, inline code, bold. Everything else stays text.
-  const md = (t) => esc(t).replace(/\`\`\`[a-z0-9]*\\n?([\\s\\S]*?)(\`\`\`|$)/gi, (_, c) => '<pre><code>' + c + '</code></pre>')
-    .replace(/\`([^\`\\n]+)\`/g, '<code>$1</code>').replace(/\\*\\*([^*\\n]+)\\*\\*/g, '<b>$1</b>');
-
-  function render() {
-    const log = $('log');
-    if (!cur || !cur.messages.length) { log.innerHTML = '<div class="empty">Talk to the laptop. <b>noxio</b> is the orchestrator: it can answer itself, wake or switch the PC, and send work to the PC models or Claude.<br><br>Or pick a model at the top to chat with it directly.</div>'; return; }
-    log.innerHTML = cur.messages.map((x) => '<div class="msg ' + x.role + (x.error ? ' err' : '') + '">' + (x.tools ? '<div class="tools">' + esc(x.tools) + '</div>' : '') + (x.role === 'assistant' ? md(x.content) : esc(x.content)) + (x.meta ? '<div class="meta">' + esc(x.meta) + '</div>' : '') + '</div>').join('');
-    log.scrollTop = log.scrollHeight;
-  }
-  function list() {
-    $('convs').innerHTML = convs.map((c) => '<div class="c' + (c === cur ? ' on' : '') + '" data-id="' + c.id + '">' + esc(c.title || 'New chat') + '</div>').join('') || '<p style="color:var(--dim)">No chats yet.</p>';
-    for (const el of $('convs').querySelectorAll('.c')) el.onclick = () => { cur = convs.find((c) => c.id === el.dataset.id); $('model').value = cur.model; if (!$('model').value) $('model').value = 'noxio'; $('drawer').classList.remove('open'); render(); };
-  }
-  const pick = () => $('model').value || 'noxio';
-  function fresh() { cur = { id: Date.now().toString(36), title: '', model: pick(), messages: [] }; render(); }
-
-  async function send(text) {
-    if (!cur) fresh();
-    if (!cur.messages.length) { convs.unshift(cur); cur.title = text.slice(0, 60); cur.model = pick(); }
-    cur.messages.push({ role: 'user', content: text });
-    const a = { role: 'assistant', content: '', tools: '' };
-    cur.messages.push(a); render();
-    busy = new AbortController(); $('go').textContent = 'Stop';
-    const t0 = Date.now();
-    try {
-      const r = await fetch('/v1/chat/completions', {
-        method: 'POST', signal: busy.signal,
-        headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: cur.model, stream: true, messages: cur.messages.slice(0, -1).filter((x) => !x.error).map((x) => ({ role: x.role, content: x.content })) }),
-      });
+  function api(path, opts) {
+    opts = opts || {};
+    var h = { authorization: 'Bearer ' + token };
+    if (opts.body && typeof opts.body === 'string') h['content-type'] = 'application/json';
+    return fetch(path, { method: opts.method || 'GET', headers: h, body: opts.body, signal: opts.signal }).then(function (r) {
       if (r.status === 401) { showLogin(); throw new Error('the token was refused'); }
-      if (!r.ok) { const b = await r.json().catch(() => null); throw new Error(b?.error?.message || 'HTTP ' + r.status); }
-      const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = '';
-      for (;;) {
-        const { value, done } = await reader.read(); if (done) break;
-        buf += dec.decode(value, { stream: true });
-        let i; while ((i = buf.indexOf('\\n')) >= 0) {
-          const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
-          if (!line.startsWith('data:')) continue;
-          const data = line.slice(5).trim(); if (data === '[DONE]') continue;
-          let c; try { c = JSON.parse(data); } catch { continue; }
-          if (c.error) throw new Error(c.error.message || 'error');
-          const d = c.choices?.[0]?.delta || {};
-          if (d.content) a.content += d.content;
-          if (d.reasoning) a.tools += d.reasoning;
-          render();
-        }
-      }
-      a.meta = cur.model + ' · ' + ((Date.now() - t0) / 1000).toFixed(1) + 's';
-    } catch (e) {
-      if (e.name === 'AbortError') a.meta = 'stopped';
-      else { a.error = true; a.content += (a.content ? '\\n' : '') + e.message; }
-    } finally {
-      busy = null; $('go').textContent = 'Send'; saveConvs(); render();
-    }
+      return r.json().catch(function () { return null; }).then(function (b) {
+        if (!r.ok) throw new Error((b && b.error && b.error.message) || ('HTTP ' + r.status));
+        return b;
+      });
+    });
   }
 
-  const showLogin = () => { $('login').hidden = false; $('log').hidden = true; $('f').hidden = true; };
-  $('save').onclick = () => { token = $('tok').value.trim(); store.set('noxio-token', token); $('login').hidden = true; $('log').hidden = false; $('f').hidden = false; start(); };
-  $('f').onsubmit = (e) => { e.preventDefault(); if (busy) { busy.abort(); return; } const t = $('q').value.trim(); if (!t) return; $('q').value = ''; $('q').style.height = ''; send(t); };
-  $('q').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('f').requestSubmit(); } };
-  $('q').oninput = () => { const q = $('q'); q.style.height = ''; q.style.height = q.scrollHeight + 'px'; };
-  $('att').onclick = () => $('file').click();
-  $('file').onchange = async () => {
-    const f = $('file').files[0]; $('file').value = '';
-    if (!f) return;
-    const q = $('q'); const was = $('att').textContent; $('att').textContent = '…'; $('att').disabled = true;
-    try {
-      const r = await fetch('/v1/uploads?name=' + encodeURIComponent(f.name), { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/octet-stream' }, body: f });
-      if (r.status === 401) { showLogin(); return; }
-      const b = await r.json().catch(() => null);
-      if (!r.ok) throw new Error(b?.error?.message || 'HTTP ' + r.status);
-      q.value = (q.value.trim() ? q.value.trim() + ' ' : 'Download this: ') + '(attached file: ' + b.path + ')';
-      q.oninput(); q.focus();
-    } catch (e) { alert('Upload failed: ' + e.message); }
-    finally { $('att').textContent = was; $('att').disabled = false; }
-  };
-  $('new').onclick = () => { fresh(); list(); };
-  $('menu').onclick = () => { list(); $('drawer').classList.add('open'); };
-  $('drawer').onclick = (e) => { if (e.target === $('drawer')) $('drawer').classList.remove('open'); };
-  $('clear').onclick = () => { if (confirm('Delete all chats on this device?')) { convs = []; saveConvs(); fresh(); list(); } };
-  $('model').onchange = () => { if (cur && cur.messages.length) fresh(); else if (cur) cur.model = pick(); };
+  // Who wrote it, for the label: "noxio", "Claude", "qwen3.5:35b · xwin", "gemma4:e4b · laptop".
+  function label(by) {
+    if (!by || by === 'noxio') return 'noxio';
+    if (by === 'claude' || by.indexOf('claude/') === 0) return 'Claude' + (by.length > 6 ? ' (' + by.slice(7) + ')' : '');
+    var at = by.lastIndexOf('@');
+    return at > 0 ? by.slice(0, at) + ' · ' + by.slice(at + 1) : by + ' · laptop';
+  }
 
-  async function start() {
+  // Small, safe Markdown: everything is escaped first; only these come back as HTML.
+  var FENCE = String.fromCharCode(96, 96, 96), TICK = String.fromCharCode(96);
+  var fenceRe = new RegExp(FENCE + '[^\\n]*\\n?([\\s\\S]*?)(?:' + FENCE + '|$)', 'g');
+  var tickRe = new RegExp(TICK + '([^' + TICK + '\\n]+)' + TICK, 'g');
+  function inline(s) {
+    var codes = [];
+    s = s.replace(tickRe, function (_, c) { codes.push(c); return '\u0001' + (codes.length - 1) + '\u0001'; });
+    s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, function (_, t, u) { return '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + t + '</a>'; })
+      .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, function (_, p, u) { return p + '<a href="' + u + '" target="_blank" rel="noopener noreferrer">' + u + '</a>'; })
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?:;]|$)/g, '$1<i>$2</i>');
+    return s.replace(/\u0001(\d+)\u0001/g, function (_, i) { return '<code>' + codes[+i] + '</code>'; });
+  }
+  function md(src) {
+    var blocks = [];
+    var t = esc(src).replace(fenceRe, function (_, c) { blocks.push(c.replace(/\n$/, '')); return '\n\u0000' + (blocks.length - 1) + '\u0000\n'; });
+    var out = [], para = [], list = null;
+    function flush() { if (para.length) { out.push('<p>' + para.join('<br>') + '</p>'); para = []; } if (list) { out.push('</' + list + '>'); list = null; } }
+    t.split('\n').forEach(function (line) {
+      var mm;
+      if ((mm = line.match(/^\u0000(\d+)\u0000$/))) { flush(); out.push('<div class="code"><button type="button" class="small cp" data-code="' + mm[1] + '">Copy</button><pre><code>' + blocks[+mm[1]] + '</code></pre></div>'); return; }
+      if ((mm = line.match(/^(#{1,4})\s+(.*)$/))) { flush(); out.push('<h' + mm[1].length + '>' + inline(mm[2]) + '</h' + mm[1].length + '>'); return; }
+      if ((mm = line.match(/^\s*[-*+]\s+(.*)$/)) || (mm = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
+        var kind = /^\s*\d/.test(line) ? 'ol' : 'ul';
+        if (para.length) { out.push('<p>' + para.join('<br>') + '</p>'); para = []; }
+        if (list !== kind) { if (list) out.push('</' + list + '>'); out.push('<' + kind + '>'); list = kind; }
+        out.push('<li>' + inline(mm[1]) + '</li>'); return;
+      }
+      if ((mm = line.match(/^&gt;\s?(.*)$/))) { flush(); out.push('<blockquote>' + inline(mm[1]) + '</blockquote>'); return; }
+      if (!line.trim()) { flush(); return; }
+      if (list) { out.push('</' + list + '>'); list = null; }
+      para.push(inline(line));
+    });
+    flush();
+    return { html: out.join(''), blocks: blocks };
+  }
+  var codeBlocks = {}; // message id → its code blocks (raw text for Copy)
+  function unesc(s) { var d = document.createElement('textarea'); d.innerHTML = s; return d.value; }
+
+  function msgHtml(x) {
+    if (x.role === 'user') return '<div class="msg user" id="m' + x.id + '">' + esc(x.content) + '</div>';
+    var h = '<div class="msg assistant" id="m' + x.id + '"><div class="who"><b>' + esc(label(x.by)) + '</b>';
+    if (x.status === 'stopped') h += '<span>stopped</span>';
+    if (x.content) h += '<button type="button" class="small cp" data-msg="' + x.id + '">Copy</button>';
+    h += '</div>';
+    if (x.steps && x.steps.length) h += '<details class="steps"><summary>' + x.steps.length + ' step' + (x.steps.length > 1 ? 's' : '') + '</summary><div>' + esc(x.steps.join('\n')) + '</div></details>';
+    if (x.content) { var r = md(x.content); codeBlocks[x.id] = r.blocks; h += '<div class="body">' + r.html + '</div>'; }
+    if (x.handoff) h += '<div class="route">→ handed to <b>' + esc(label(x.handoff.to)) + '</b>' + (x.handoff.reason ? ' · ' + esc(x.handoff.reason) : '') + '</div>';
+    if (x.status === 'streaming') h += '<div class="wait">' + esc(x.waiting || (x.content ? '' : 'thinking…')) + (x.approve ? ' <button type="button" class="small primary" data-approve="' + esc(x.approve) + '">Approve</button>' : '') + '</div>';
+    if (x.status === 'error') h += '<div class="err">' + esc(x.error || 'failed') + '</div>';
+    return h + '</div>';
+  }
+
+  function nearBottom() { var l = $('log'); return l.scrollHeight - l.scrollTop - l.clientHeight < 80; }
+  function render() {
+    var log = $('log');
+    $('title').textContent = chat && chat.title ? chat.title : 'Noxio';
+    $('to').value = chat ? chat.responder : pendingTo;
+    if (!$('to').value) { var o = document.createElement('option'); o.value = o.textContent = chat ? chat.responder : pendingTo; $('to').appendChild(o); $('to').value = o.value; }
+    $('go').textContent = chat && chat.running ? 'Stop' : 'Send';
+    if (!chat || !chat.messages.length) {
+      log.innerHTML = '<div class="empty"><b>noxio</b> answers first: it handles the PC, downloads and quick questions, and hands real work to a bigger model (the PC models or Claude). That model\'s replies show its name, and the chat stays with it until you switch back.<br><br>Pick who answers at the top, or start a message with <code>@claude</code>, <code>@xwin</code> or <code>@noxio</code>.</div>';
+      return;
+    }
+    var stick = nearBottom();
+    log.innerHTML = chat.messages.map(msgHtml).join('');
+    if (stick) log.scrollTop = log.scrollHeight;
+  }
+  function renderMsg(x) {
+    var el = document.getElementById('m' + x.id);
+    if (!el) { render(); return; }
+    var stick = nearBottom();
+    el.outerHTML = msgHtml(x);
+    if (stick) $('log').scrollTop = $('log').scrollHeight;
+  }
+
+  // Live updates for the open chat. Reconnects after drops; each (re)connect starts with a snapshot.
+  function follow(id) {
+    if (stream) stream.abort();
+    var ctrl = new AbortController(); stream = ctrl;
+    var wasRunning = false;
+    fetch('/noxio/chats/' + id + '/events', { headers: { authorization: 'Bearer ' + token }, signal: ctrl.signal }).then(function (r) {
+      if (r.status === 401) { showLogin(); return; }
+      if (r.status === 404) { chat = null; render(); return; }
+      var reader = r.body.getReader(), dec = new TextDecoder(), buf = '';
+      function pump() {
+        return reader.read().then(function (res) {
+          if (res.done) throw new Error('closed');
+          buf += dec.decode(res.value, { stream: true });
+          var i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            var block = buf.slice(0, i); buf = buf.slice(i + 2);
+            if (block.indexOf('data:') !== 0) continue;
+            var ev; try { ev = JSON.parse(block.slice(5)); } catch (e) { continue; }
+            if (!chat || chat.id !== id) return;
+            if (ev.type === 'snapshot') { chat = ev.chat; wasRunning = chat.running; render(); }
+            else if (ev.type === 'chat') {
+              chat.title = ev.title; chat.responder = ev.responder; chat.running = ev.running; render();
+              if (wasRunning && !ev.running && document.hidden) document.title = '● ' + titleBase;
+              wasRunning = ev.running;
+            } else if (ev.type === 'msg') {
+              var k = chat.messages.findIndex(function (x) { return x.id === ev.msg.id; });
+              if (k >= 0) { chat.messages[k] = ev.msg; renderMsg(ev.msg); } else { chat.messages.push(ev.msg); render(); }
+            } else if (ev.type === 'delta') {
+              var x = chat.messages.find(function (y) { return y.id === ev.id; });
+              if (x) { x.content += ev.content; renderMsg(x); }
+            }
+          }
+          return pump();
+        });
+      }
+      return pump();
+    }).catch(function () {
+      if (!ctrl.signal.aborted) setTimeout(function () { if (stream === ctrl && chat && chat.id === id) follow(id); }, 2000);
+    });
+  }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) document.title = titleBase; });
+
+  function open(id) {
+    chat = { id: id, title: '', responder: 'noxio', running: false, messages: [] };
+    store.set('noxio-chat', id);
+    render(); follow(id);
+  }
+  function fresh() { if (stream) stream.abort(); chat = null; pendingTo = $('to').value || 'noxio'; store.set('noxio-chat', ''); render(); }
+
+  function list() {
+    return api('/noxio/chats').then(function (b) {
+      $('convs').innerHTML = b.data.map(function (c) {
+        return '<div class="c' + (chat && c.id === chat.id ? ' on' : '') + '" data-id="' + c.id + '"><span>' + esc(c.title || 'New chat') + '</span>' + (c.running ? '<small>●</small>' : '') + '<small>' + esc(label(c.responder)) + '</small><button type="button" class="small x" data-del="' + c.id + '" aria-label="Delete">✕</button></div>';
+      }).join('') || '<p style="color:var(--dim)">No chats yet.</p>';
+    }).catch(function (e) { $('convs').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
+  }
+
+  function send(text) {
+    var go = chat ? Promise.resolve(chat.id) : api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: pendingTo }) }).then(function (c) { open(c.id); return c.id; });
+    return go.then(function (id) { return api('/noxio/chats/' + id + '/messages', { method: 'POST', body: JSON.stringify({ content: text }) }); })
+      .catch(function (e) { alert(e.message); });
+  }
+
+  var showLogin = function () { $('login').hidden = false; $('log').hidden = true; $('f').hidden = true; };
+  $('save').onclick = function () { token = $('tok').value.trim(); store.set('noxio-token', token); $('login').hidden = true; $('log').hidden = false; $('f').hidden = false; start(); };
+  $('f').onsubmit = function (e) {
+    e.preventDefault();
+    if (chat && chat.running) { api('/noxio/chats/' + chat.id + '/stop', { method: 'POST' }).catch(function () {}); return; }
+    var t = $('q').value.trim(); if (!t) return;
+    $('q').value = ''; $('q').style.height = ''; send(t);
+  };
+  $('q').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('f').requestSubmit(); } };
+  $('q').oninput = function () { var q = $('q'); q.style.height = ''; q.style.height = q.scrollHeight + 'px'; };
+  $('att').onclick = function () { $('file').click(); };
+  $('file').onchange = function () {
+    var f = $('file').files[0]; $('file').value = '';
+    if (!f) return;
+    var q = $('q'), was = $('att').textContent; $('att').textContent = '…'; $('att').disabled = true;
+    fetch('/v1/uploads?name=' + encodeURIComponent(f.name), { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/octet-stream' }, body: f })
+      .then(function (r) { if (r.status === 401) { showLogin(); throw new Error('the token was refused'); } return r.json().then(function (b) { if (!r.ok) throw new Error((b && b.error && b.error.message) || 'HTTP ' + r.status); return b; }); })
+      .then(function (b) {
+        var lead = q.value.trim() ? q.value.trim() + ' ' : (/\.torrent$/i.test(f.name) ? 'Download this: ' : '');
+        q.value = lead + '(attached file: ' + b.path + ')'; q.oninput(); q.focus();
+      })
+      .catch(function (e) { alert('Upload failed: ' + e.message); })
+      .then(function () { $('att').textContent = was; $('att').disabled = false; });
+  };
+  $('log').onclick = function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.approve) { b.disabled = true; api('/noxio/jobs/' + b.dataset.approve + '/approve', { method: 'POST' }).catch(function (err) { alert(err.message); b.disabled = false; }); return; }
+    var text = null;
+    if (b.dataset.msg && chat) { var x = chat.messages.find(function (y) { return y.id === b.dataset.msg; }); text = x && x.content; }
+    if (b.dataset.code != null) { var mEl = b.closest('.msg'); var blocks = mEl && codeBlocks[mEl.id.slice(1)]; text = blocks && unesc(blocks[+b.dataset.code]); }
+    if (text != null) {
+      var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1200); };
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done, function () {});
+      else { var ta = document.createElement('textarea'); ta.value = text; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (er) {} ta.remove(); }
+    }
+  };
+  $('title').onclick = function () {
+    if (!chat) return;
+    var t = prompt('Rename this chat', chat.title || ''); if (t == null) return;
+    api('/noxio/chats/' + chat.id, { method: 'PATCH', body: JSON.stringify({ title: t.trim() }) }).catch(function (e) { alert(e.message); });
+  };
+  $('to').onchange = function () {
+    var v = $('to').value;
+    if (!chat) { pendingTo = v; return; }
+    api('/noxio/chats/' + chat.id, { method: 'PATCH', body: JSON.stringify({ responder: v }) }).catch(function (e) { alert(e.message); render(); });
+  };
+  $('new').onclick = fresh;
+  $('menu').onclick = function () { list(); $('drawer').classList.add('open'); };
+  $('drawer').onclick = function (e) {
+    if (e.target === $('drawer')) { $('drawer').classList.remove('open'); return; }
+    var del = e.target.closest('[data-del]');
+    if (del) {
+      if (!confirm('Delete this chat? This removes it on every device.')) return;
+      api('/noxio/chats/' + del.dataset.del, { method: 'DELETE' }).then(function () { if (chat && chat.id === del.dataset.del) fresh(); list(); }).catch(function (er) { alert(er.message); });
+      return;
+    }
+    var c = e.target.closest('.c'); if (!c) return;
+    $('drawer').classList.remove('open'); open(c.dataset.id);
+  };
+
+  function start() {
     if (!token) return showLogin();
-    fresh();
-    try {
-      const r = await fetch('/v1/models', { headers: { authorization: 'Bearer ' + token } });
-      if (r.status === 401) return showLogin();
-      const b = await r.json();
-      const ids = b.data.map((x) => x.id).filter((id) => id !== 'noxio');
-      $('model').innerHTML = '<option value="noxio">noxio (orchestrator)</option>' + ids.map((id) => '<option>' + esc(id) + '</option>').join('');
-    } catch {}
+    api('/v1/models').then(function (b) {
+      var ids = b.data.map(function (x) { return x.id; }).filter(function (id) { return id !== 'noxio'; });
+      $('to').innerHTML = '<option value="noxio">noxio</option>' + ids.map(function (id) { return '<option value="' + esc(id) + '">' + esc(label(id)) + '</option>'; }).join('');
+      render();
+    }).catch(function () {});
+    var last = store.get('noxio-chat');
+    if (last) open(last); else render();
   }
   start();
 })();

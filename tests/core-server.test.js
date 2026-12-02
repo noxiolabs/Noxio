@@ -101,7 +101,7 @@ describe('noxio serve', () => {
     expect(res.status).toBe(200);
     expect(res.headers.get('content-security-policy')).toMatch(/default-src 'self'/);
     const html = await res.text();
-    expect(html).toContain('/v1/chat/completions');
+    expect(html).toContain('/noxio/chats');
     // The inline script must parse (it is a template literal with escapes in it).
     const js = html.slice(html.indexOf('<script>') + 8, html.lastIndexOf('</script>'));
     expect(() => new Function(js)).not.toThrow();

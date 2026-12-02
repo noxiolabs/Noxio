@@ -45,7 +45,7 @@ const MODE_PROMPTS: Record<string, string> = {
 };
 
 /** 'laptop' is this machine; everything else is a node id. */
-function nodeIds(ctx: AgentToolContext): string[] {
+export function nodeIds(ctx: AgentToolContext): string[] {
   return ['laptop', ...ctx.manager.nodes.keys()];
 }
 
