@@ -10,6 +10,11 @@
  * and kept in localStorage (shared with /ui). The 📎 button uploads a file to
  * the hub (POST /v1/uploads) and adds its path to the message.
  *
+ * Split view (wide screens): ⧉ turns the page into a row of up to 4 panes,
+ * each an iframe of /chat?pane=<id> with its own open chat (remembered per
+ * pane in localStorage). The pane list is `noxio-panes`; closing all but one
+ * goes back to the single page, keeping that pane's chat.
+ *
  * Written with String.raw so the script's regexes keep their backslashes.
  * The script must not contain backticks or "${" (it is a template literal).
  */
@@ -89,6 +94,14 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
 #drawer .c span { flex:1 1 auto; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 #drawer .c small { color:var(--dim); }
 #drawer .c.on { background:var(--chip); }
+body.host { flex-direction:row; }
+#panes { display:flex; width:100%; height:100%; overflow-x:auto; }
+#panes iframe { flex:1 1 0; min-width:340px; height:100%; border:0; border-right:1px solid var(--line); background:var(--bg); }
+#panes iframe:last-child { border-right:0; }
+body.pane header { gap:6px; padding:8px 10px; }
+body.pane header button { padding:6px 9px; }
+body.pane select { max-width:34vw; }
+body.pane #log, body.pane form, body.pane #pend { padding-left:12px; padding-right:12px; }
 #drawer .c .x { visibility:hidden; } #drawer .c:hover .x, #drawer .c.on .x { visibility:visible; }
 </style>
 </head>
@@ -99,6 +112,8 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   <select id="to" aria-label="Who answers"><option value="noxio">noxio</option></select>
   <button id="auto" aria-pressed="false" title="Auto: safe actions run without asking; risky ones still come to you">Auto</button>
   <button id="new" aria-label="New chat">＋</button>
+  <button id="split" hidden aria-label="Open another chat side by side" title="Open another chat side by side">⧉</button>
+  <button id="unsplit" hidden aria-label="Close this pane" title="Close this pane">✕</button>
 </header>
 <div id="login" hidden>
   <p>Paste the hub's token (on the G14: <code>noxio token</code>), or open the link that <code>noxio ui</code> prints.</p>
@@ -114,6 +129,56 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   var $ = function (id) { return document.getElementById(id); };
   var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); };
   var store = { get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
+  // Split view: which pane this is (null on the plain page), and the list of panes.
+  var P = new URLSearchParams(location.search).get('pane');
+  var framed = window.top !== window.self;
+  var chatKey = !P || P === '0' ? 'noxio-chat' : 'noxio-chat-p' + P;
+  function getPanes() { try { var a = JSON.parse(localStorage.getItem('noxio-panes') || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+  function setPanes(a) { store.set('noxio-panes', JSON.stringify(a)); }
+  function newPaneId() { return Math.random().toString(36).slice(2, 8); }
+  var wideMq = window.matchMedia('(min-width: 900px)');
+  if (!framed && getPanes().length > 1 && wideMq.matches) { host(); return; }
+
+  // The split page: one iframe per pane; panes ask it to add or close one.
+  function host() {
+    document.body.className = 'host';
+    document.body.innerHTML = '<div id="panes"></div>';
+    var box = $('panes');
+    function draw(focusNew) {
+      var ids = getPanes(), have = {};
+      Array.prototype.forEach.call(box.querySelectorAll('iframe'), function (f) { have[f.getAttribute('data-pane')] = f; });
+      ids.forEach(function (id) {
+        if (have[id]) { delete have[id]; return; }
+        var f = document.createElement('iframe');
+        f.setAttribute('data-pane', id); f.title = 'Chat';
+        f.src = '/chat?pane=' + encodeURIComponent(id);
+        if (focusNew) f.onload = function () { try { f.contentWindow.document.getElementById('q').focus(); } catch (e) {} };
+        box.appendChild(f);
+      });
+      Object.keys(have).forEach(function (id) { have[id].remove(); });
+    }
+    window.addEventListener('message', function (e) {
+      if (e.origin !== location.origin || !e.data || !e.data.noxio) return;
+      var ids = getPanes();
+      if (e.data.noxio === 'add') {
+        if (ids.length >= 4) return;
+        ids.push(newPaneId()); setPanes(ids); draw(true);
+      } else if (e.data.noxio === 'close') {
+        var gone = String(e.data.pane);
+        ids = ids.filter(function (x) { return x !== gone; });
+        if (gone !== '0') store.set('noxio-chat-p' + gone, '');
+        if (ids.length <= 1) {
+          var keep = ids[0];
+          if (keep && keep !== '0') { store.set('noxio-chat', store.get('noxio-chat-p' + keep) || ''); store.set('noxio-chat-p' + keep, ''); }
+          setPanes([]); location.reload(); return;
+        }
+        setPanes(ids); draw(false);
+      } else if (e.data.noxio === 'done' && document.hidden) document.title = '● Noxio chat';
+    });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) document.title = 'Noxio chat'; });
+    draw(false);
+  }
+
   var m = location.hash.match(/token=([^&]+)/);
   if (m) { store.set('noxio-token', decodeURIComponent(m[1])); history.replaceState(null, '', location.pathname); }
   var token = store.get('noxio-token') || '';
@@ -305,7 +370,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
             if (ev.type === 'snapshot') { chat = ev.chat; wasRunning = chat.running; render(); }
             else if (ev.type === 'chat') {
               chat.title = ev.title; chat.responder = ev.responder; chat.running = ev.running; chat.auto = ev.auto; render();
-              if (wasRunning && !ev.running && document.hidden) document.title = '● ' + titleBase;
+              if (wasRunning && !ev.running && document.hidden) { document.title = '● ' + titleBase; if (framed) parent.postMessage({ noxio: 'done' }, location.origin); }
               wasRunning = ev.running;
             } else if (ev.type === 'msg') {
               var k = chat.messages.findIndex(function (x) { return x.id === ev.msg.id; });
@@ -327,10 +392,10 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
 
   function open(id) {
     chat = { id: id, title: '', responder: 'noxio', running: false, messages: [] };
-    store.set('noxio-chat', id);
+    store.set(chatKey, id);
     render(); follow(id);
   }
-  function fresh() { if (stream) stream.abort(); chat = null; pendingTo = $('to').value || 'noxio'; store.set('noxio-chat', ''); render(); }
+  function fresh() { if (stream) stream.abort(); chat = null; pendingTo = $('to').value || 'noxio'; store.set(chatKey, ''); render(); }
 
   function list() {
     return api('/noxio/chats').then(function (b) {
@@ -411,6 +476,17 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     api('/noxio/chats/' + chat.id, { method: 'PATCH', body: JSON.stringify({ responder: v }) }).catch(function (e) { alert(e.message); render(); });
   };
   $('new').onclick = fresh;
+  if (framed && P) { document.body.classList.add('pane'); $('split').hidden = false; $('unsplit').hidden = false; }
+  else if (!framed) {
+    var showSplit = function () { $('split').hidden = !wideMq.matches; };
+    showSplit();
+    if (wideMq.addEventListener) wideMq.addEventListener('change', showSplit);
+  }
+  $('split').onclick = function () {
+    if (framed) { parent.postMessage({ noxio: 'add' }, location.origin); return; }
+    setPanes(['0', newPaneId()]); location.reload();
+  };
+  $('unsplit').onclick = function () { parent.postMessage({ noxio: 'close', pane: P }, location.origin); };
   $('auto').onclick = function () {
     if (!chat) { pendingAuto = !pendingAuto; render(); return; }
     var want = !chat.auto;
@@ -436,7 +512,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
       $('to').innerHTML = '<option value="noxio">noxio</option>' + ids.map(function (id) { return '<option value="' + esc(id) + '">' + esc(label(id)) + '</option>'; }).join('');
       render();
     }).catch(function () {});
-    var last = store.get('noxio-chat');
+    var last = store.get(chatKey);
     if (last) open(last); else render();
   }
   start();
