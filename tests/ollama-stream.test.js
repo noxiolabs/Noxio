@@ -32,17 +32,12 @@ function makeFakeHttp() {
   return { req, res };
 }
 
-/** Minimal fake win.webContents.send tracker */
-function makeFakeWin() {
+/** Minimal emit tracker: records every (channel, ...args) the stream sends */
+function makeEmit() {
   const sent = [];
   return {
     events: sent,
-    win: {
-      isDestroyed: () => false,
-      webContents: {
-        send: (event, ...args) => sent.push({ event, args }),
-      },
-    },
+    emit: (event, ...args) => sent.push({ event, args }),
   };
 }
 
@@ -80,10 +75,10 @@ describe('ollama.generateStream — stream-complete fires exactly once', () => {
       return req;
     });
 
-    const { default: ollama } = await import('../main/services/ollama');
-    const { win, events } = makeFakeWin();
+    const { default: ollama } = await import('../packages/core/dist/services/ollama');
+    const { emit, events } = makeEmit();
 
-    await ollama.generateStream('qwen2.5:14b', [{ role: 'user', content: 'Hi' }], win);
+    await ollama.generateStream('qwen2.5:14b', [{ role: 'user', content: 'Hi' }], emit);
 
     const completions = events.filter((e) => e.event === 'stream-complete');
     expect(completions).toHaveLength(1);
@@ -100,10 +95,10 @@ describe('ollama.generateStream — stream-complete fires exactly once', () => {
       return req;
     });
 
-    const { default: ollama } = await import('../main/services/ollama');
-    const { win, events } = makeFakeWin();
+    const { default: ollama } = await import('../packages/core/dist/services/ollama');
+    const { emit, events } = makeEmit();
 
-    await ollama.generateStream('qwen2.5:14b', [{ role: 'user', content: 'Hi' }], win);
+    await ollama.generateStream('qwen2.5:14b', [{ role: 'user', content: 'Hi' }], emit);
 
     const completions = events.filter((e) => e.event === 'stream-complete');
     expect(completions).toHaveLength(1);
@@ -117,11 +112,11 @@ describe('ollama.generateStream — stream-complete fires exactly once', () => {
       return req;
     });
 
-    const { default: ollama } = await import('../main/services/ollama');
-    const { win, events } = makeFakeWin();
+    const { default: ollama } = await import('../packages/core/dist/services/ollama');
+    const { emit, events } = makeEmit();
 
     // 404 causes a ModelNotFoundError rejection — catch it
-    await ollama.generateStream('missing:model', [{ role: 'user', content: 'Hi' }], win).catch(() => {});
+    await ollama.generateStream('missing:model', [{ role: 'user', content: 'Hi' }], emit).catch(() => {});
 
     const completions = events.filter((e) => e.event === 'stream-complete');
     expect(completions).toHaveLength(1);
@@ -137,10 +132,10 @@ describe('ollama.generateStream — stream-complete fires exactly once', () => {
       return req;
     });
 
-    const { default: ollama } = await import('../main/services/ollama');
-    const { win, events } = makeFakeWin();
+    const { default: ollama } = await import('../packages/core/dist/services/ollama');
+    const { emit, events } = makeEmit();
 
-    await ollama.generateStream('qwen2.5:14b', [{ role: 'user', content: 'Hi' }], win);
+    await ollama.generateStream('qwen2.5:14b', [{ role: 'user', content: 'Hi' }], emit);
 
     const completions = events.filter((e) => e.event === 'stream-complete');
     expect(completions).toHaveLength(1);
@@ -158,10 +153,10 @@ describe('ollama.generateStream — stream-complete fires exactly once', () => {
       return req;
     });
 
-    const { default: ollama } = await import('../main/services/ollama');
-    const { win, events } = makeFakeWin();
+    const { default: ollama } = await import('../packages/core/dist/services/ollama');
+    const { emit, events } = makeEmit();
 
-    await ollama.generateStream('qwen2.5:14b', [{ role: 'user', content: 'Hi' }], win);
+    await ollama.generateStream('qwen2.5:14b', [{ role: 'user', content: 'Hi' }], emit);
 
     const tokens = events.filter((e) => e.event === 'stream-token').map((e) => e.args[0]);
     expect(tokens).toEqual(['Hello', ' world']);

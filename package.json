@@ -6,18 +6,25 @@
   "author": "Noxio Labs <hello@noxiolabs.dev>",
   "license": "AGPL-3.0",
   "scripts": {
-    "dev": "concurrently -n VITE,ELECTRON -c cyan,yellow \"vite\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
-    "build": "vite build",
+    "build:core": "tsc -p packages/core",
+    "predev": "npm run build:core",
+    "dev": "concurrently -n CORE,VITE,ELECTRON -c magenta,cyan,yellow \"tsc -p packages/core --watch --preserveWatchOutput\" \"vite\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron .\"",
+    "predev:reset": "npm run build:core",
+    "dev:reset": "concurrently -n CORE,VITE,ELECTRON -c magenta,cyan,yellow \"tsc -p packages/core --watch --preserveWatchOutput\" \"vite\" \"wait-on http://localhost:5173 && cross-env NODE_ENV=development electron . --reset-setup\"",
+    "build": "npm run build:core && vite build",
     "package": "npm run build && electron-builder",
     "lint": "eslint . --ext .js,.jsx --ignore-path .eslintignore",
+    "pretest": "npm run build:core",
     "test": "vitest run"
   },
   "dependencies": {
     "@chatscope/chat-ui-kit-react": "^2.0.3",
+    "@fontsource/inter": "^5.2.8",
     "@reduxjs/toolkit": "^2.3.0",
     "7zip-bin": "^5.2.0",
     "electron-store": "8.2.0",
     "node-7z": "^3.0.0",
+    "pdf-parse": "^2.4.5",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",
@@ -26,6 +33,7 @@
     "remark-gfm": "^4.0.1"
   },
   "devDependencies": {
+    "@types/node": "^20.19.37",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "concurrently": "^9.1.2",
@@ -38,6 +46,7 @@
     "postcss": "^8.4.49",
     "prettier": "^3.4.2",
     "tailwindcss": "^3.4.17",
+    "typescript": "^5.9.3",
     "vite": "^6.0.7",
     "vitest": "^2.1.8",
     "wait-on": "^8.0.1"
@@ -51,7 +60,14 @@
     "files": [
       "dist/**/*",
       "main/**/*",
+      "packages/core/dist/**/*",
+      "packages/core/scripts/**/*",
+      "packages/core/package.json",
+      "assets/**/*",
       "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/7zip-bin/**/*"
     ],
     "win": {
       "target": "nsis",

@@ -6,7 +6,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { downloadModel } from '../main/wizard/model-downloader';
+import { downloadModel } from '../packages/core/dist/wizard/model-downloader';
 
 describe('downloadModel() with source=huggingface', () => {
   it('resolves without throwing', async () => {

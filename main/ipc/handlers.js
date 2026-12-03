@@ -16,6 +16,7 @@
  *   start-installation        → Phase 3: installer.js + model-downloader.js
  *   send-chat-message         → Phase 2: ollama.js            ✓
  *   stop-stream               → Phase 2: ollama.js            ✓
+ *   extract-pdf-text          → Phase 5: pdf-parse            ✓
  *   generate-image            → Phase 5: comfyui.js
  *   start-recording           → Phase 6: whisper.js           ✓
  *   stop-recording            → Phase 6: whisper.js           ✓
@@ -34,18 +35,21 @@ const { ipcMain, app, dialog } = require('electron');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const logger = require('../utils/logger');
-const { detectHardware } = require('../infrastructure/detector');
-const processManager = require('../infrastructure/process-manager');
-const ollama = require('../services/ollama');
-const { isOllamaInstalled } = require('../wizard/ollama-installer');
-const orchestrator = require('../infrastructure/orchestrator');
-const whisper      = require('../services/whisper');
-const kokoro       = require('../services/kokoro');
-const { scanHardware } = require('../wizard/hardware-scan');
-const { recommend, getAlternatives } = require('../wizard/model-recommender');
-const { runInstallation } = require('../infrastructure/installer');
-const manifest = require('../infrastructure/manifest');
+const logger = require('../../packages/core/dist/utils/logger');
+const { detectHardware } = require('../../packages/core/dist/infrastructure/detector');
+const processManager = require('../../packages/core/dist/infrastructure/process-manager');
+const ollama = require('../../packages/core/dist/services/ollama');
+const { isOllamaInstalled, installOllama, getOllamaVersion, getLatestOllamaVersion } = require('../../packages/core/dist/wizard/ollama-installer');
+const orchestrator = require('../../packages/core/dist/infrastructure/orchestrator');
+const whisper      = require('../../packages/core/dist/services/whisper');
+const kokoro       = require('../../packages/core/dist/services/kokoro');
+const webSearch    = require('../../packages/core/dist/services/web-search');
+const openaiCompat = require('../../packages/core/dist/services/openai-compat');
+const { scanHardware } = require('../../packages/core/dist/wizard/hardware-scan');
+const { recommend, getAlternatives } = require('../../packages/core/dist/wizard/model-recommender');
+const { runInstallation } = require('../../packages/core/dist/infrastructure/installer');
+const { downloadImageCheckpoint } = require('../../packages/core/dist/wizard/service-installer');
+const manifest = require('../../packages/core/dist/infrastructure/manifest');
 
 // electron-store — persists settings across app restarts
 const Store = require('electron-store');
@@ -59,6 +63,11 @@ const store = new Store({ name: 'noxio-settings' });
  * @param {{ toggleGameMode: () => Promise<void>, getGameModeActive: () => boolean }} [gameModeApi]
  */
 function registerHandlers(mainWindow, gameModeApi = {}) {
+  /** Per-request output channel for core functions: forwards to the renderer while the window lives. */
+  const toWindow = (channel, ...args) => {
+    if (!mainWindow.isDestroyed()) mainWindow.webContents.send(channel, ...args);
+  };
+
   // ─── Hardware & Service Info ─────────────────────────────────────────────
 
   /**
@@ -107,7 +116,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
       return;
     }
     try {
-      await orchestrator.switchMode(targetMode, currentMode ?? 'chat', mainWindow);
+      await orchestrator.switchMode(targetMode, currentMode ?? 'chat');
     } catch (err) {
       // switchMode is already non-fatal internally, but guard here as a final safety net
       logger.error(`IPC: switch-mode failed — ${err.message}\n${err.stack}`);
@@ -233,10 +242,54 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
         models: config.models,
         installDir: config.installDir,
         installedServices,
-        mainWindow,
+        emit: toWindow,
       });
     } catch (err) {
       logger.error(`IPC: start-installation failed — ${err.message}\n${err.stack}`);
+      return { success: false };
+    }
+  });
+
+  /**
+   * Installs a single capability that wasn't selected during the initial setup wizard.
+   * Reuses the existing installer — already-installed services are skipped automatically.
+   * On success, appends the capability to selectedCapabilities in electron-store.
+   *
+   * Emits the same events as start-installation:
+   *   install-progress, install-error, install-service-complete
+   *
+   * @param {{ capability: string, model?: string }} payload
+   * @returns {Promise<{success: boolean}>}
+   */
+  ipcMain.handle('install-additional-capability', async (_event, { capability, model } = {}) => {
+    try {
+      logger.info(`IPC: install-additional-capability — capability: ${capability}, model: ${model}`);
+      const installDir = store.get('settings.installDir');
+      if (!installDir) {
+        logger.error('IPC: install-additional-capability — no installDir in store');
+        return { success: false, error: 'Install directory not set' };
+      }
+      const installedServices = store.get('settings.installedServices', {});
+      const models = model ? { [capability]: model } : {};
+
+      const result = await runInstallation({
+        capabilities: [capability],
+        models,
+        installDir,
+        installedServices,
+        emit: toWindow,
+      });
+
+      if (result.success) {
+        const existing = store.get('settings.selectedCapabilities', []);
+        if (!existing.includes(capability)) {
+          store.set('settings.selectedCapabilities', [...existing, capability]);
+        }
+      }
+
+      return result;
+    } catch (err) {
+      logger.error(`IPC: install-additional-capability failed — ${err.message}\n${err.stack}`);
       return { success: false };
     }
   });
@@ -472,6 +525,11 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
   ipcMain.handle('list-models', async () => {
     try {
       logger.info('IPC: list-models');
+      const provider       = store.get('settings.chat.provider', 'ollama');
+      const customEndpoint = store.get('settings.chat.customEndpoint', 'http://localhost:1234');
+      if (provider === 'custom') {
+        return await openaiCompat.listModels(customEndpoint, store.get('secrets.customApiKey', ''));
+      }
       return await ollama.listModels();
     } catch (err) {
       logger.error(`IPC: list-models failed — ${err.message}\n${err.stack}`);
@@ -492,19 +550,26 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
    *   contextWindow?: number,
    * }} payload
    */
-  ipcMain.handle('send-chat-message', async (_event, { messages, model, conversationId, systemPrompt, contextWindow } = {}) => {
+  ipcMain.handle('send-chat-message', async (_event, { messages, model, conversationId, systemPrompt, contextWindow, thinkingMode, images } = {}) => {
     try {
-      logger.info(`IPC: send-chat-message — model: ${model}, conv: ${conversationId}, turns: ${messages?.length}`);
+      const provider       = store.get('settings.chat.provider', 'ollama');
+      const customEndpoint = store.get('settings.chat.customEndpoint', 'http://localhost:1234');
+
+      logger.info(`IPC: send-chat-message — model: ${model}, conv: ${conversationId}, turns: ${messages?.length}, provider: ${provider}, thinking: ${!!thinkingMode}, images: ${images?.length ?? 0}`);
 
       if (!mainWindow.isDestroyed()) {
         mainWindow.webContents.send('routing-decision', {
-          provider: 'local',
+          provider: provider === 'custom' ? customEndpoint : 'local',
           model,
           conversationId,
         });
       }
 
-      await ollama.generateStream(model, messages, mainWindow, { systemPrompt, contextWindow });
+      if (provider === 'custom') {
+        await openaiCompat.generateStream(model, messages, toWindow, { systemPrompt }, customEndpoint, store.get('secrets.customApiKey', ''));
+      } else {
+        await ollama.generateStream(model, messages, toWindow, { systemPrompt, contextWindow, think: thinkingMode, images });
+      }
     } catch (err) {
       logger.error(`IPC: send-chat-message error — ${err.message}\n${err.stack}`);
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -521,8 +586,145 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
     logger.info('IPC: stop-stream');
     try {
       ollama.stopGeneration();
+      openaiCompat.stopGeneration();
     } catch (err) {
       logger.error(`IPC: stop-stream error — ${err.message}`);
+    }
+  });
+
+  /**
+   * Extracts plain text from a PDF file buffer.
+   * @param {number[]} payload.buffer - PDF file as a plain number array (from renderer ArrayBuffer)
+   * @returns {Promise<{ text: string }|{ error: string }>}
+   */
+  ipcMain.handle('extract-pdf-text', async (_event, { buffer } = {}) => {
+    try {
+      logger.info('IPC: extract-pdf-text');
+      if (!Array.isArray(buffer)) {
+        return { error: 'Invalid buffer format' };
+      }
+      const pdfParse = require('pdf-parse');
+      const buf = Buffer.from(buffer);
+      const data = await pdfParse(buf);
+      return { text: data.text };
+    } catch (err) {
+      logger.error(`IPC: extract-pdf-text failed — ${err.message}`);
+      return { error: err.message };
+    }
+  });
+
+  // ─── Web Search ──────────────────────────────────────────────────────────
+
+  /**
+   * Searches via local SearXNG instance at localhost:8080.
+   * Non-fatal: returns { error } on network failure — caller handles gracefully.
+   * @param {{ query: string }} payload
+   * @returns {Promise<{ results: Array }|{ error: string }>}
+   */
+  ipcMain.handle('search-web', async (_event, { query } = {}) => {
+    if (!query || typeof query !== 'string') {
+      return { error: 'query required' };
+    }
+    logger.info(`IPC: search-web "${query.slice(0, 80)}"`);
+    const installDir = store.get('settings.installDir') || null;
+    return webSearch.search(query, installDir);
+  });
+
+  /**
+   * Checks whether the local SearXNG instance is reachable.
+   * @returns {Promise<{ running: boolean }>}
+   */
+  ipcMain.handle('check-searxng-health', async () => {
+    try {
+      logger.info('IPC: check-searxng-health');
+      return await webSearch.checkHealth();
+    } catch (err) {
+      logger.error(`IPC: check-searxng-health failed — ${err.message}`);
+      return { running: false };
+    }
+  });
+
+  /**
+   * Starts the SearXNG Docker container (if stopped).
+   * @returns {Promise<{ success: boolean, error?: string }>}
+   */
+  ipcMain.handle('start-searxng', async () => {
+    try {
+      logger.info('IPC: start-searxng');
+      const installDir = store.get('settings.installDir') || null;
+      const result = await webSearch.ensureRunning(installDir);
+      return { success: result.ok, error: result.error };
+    } catch (err) {
+      logger.error(`IPC: start-searxng failed — ${err.message}`);
+      return { success: false, error: err.message };
+    }
+  });
+
+  /**
+   * Pulls the latest SearXNG image, recreates the container with the correct
+   * settings.yml mount (enabling JSON format), and starts it.
+   * @returns {Promise<{ success: boolean, error?: string }>}
+   */
+  ipcMain.handle('update-searxng', async () => {
+    function docker(args, timeout = 30_000) {
+      return new Promise((resolve, reject) =>
+        execFile('docker', args, { timeout }, (err) =>
+          err ? reject(new Error(err.message.split('\n')[0])) : resolve()
+        )
+      );
+    }
+
+    try {
+      // Ensure settings.yml exists with JSON format enabled
+      const installDir = store.get('settings.installDir') || app.getPath('userData');
+      const searxngConfigDir = path.join(installDir, 'searxng');
+      fs.mkdirSync(searxngConfigDir, { recursive: true });
+      const settingsYml = path.join(searxngConfigDir, 'settings.yml');
+      if (!fs.existsSync(settingsYml)) {
+        fs.writeFileSync(
+          settingsYml,
+          [
+            'use_default_settings: true',
+            '',
+            'search:',
+            '  formats:',
+            '    - html',
+            '    - json',
+            '',
+            '# Disable engines that fail to initialise on the default Docker image.',
+            'engines:',
+            '  - name: wikidata',
+            '    disabled: true',
+            '  - name: ahmia',
+            '    disabled: true',
+            '  - name: torch',
+            '    disabled: true',
+            '',
+          ].join('\n'),
+          'utf8'
+        );
+      }
+
+      logger.info('IPC: update-searxng — pulling latest image');
+      await docker(['pull', 'searxng/searxng'], 300_000);
+
+      logger.info('IPC: update-searxng — recreating container with settings mount');
+      // Remove existing container (force-stop + delete)
+      await docker(['rm', '-f', 'noxio-searxng']).catch(() => {}); // ignore if not found
+      await docker([
+        'run', '-d',
+        '--name', 'noxio-searxng',
+        '-p', '8080:8080',
+        '--restart', 'unless-stopped',
+        '-v', `${searxngConfigDir}:/etc/searxng`,
+        'searxng/searxng',
+      ]);
+
+      logger.info('IPC: update-searxng — done');
+      return { success: true };
+    } catch (err) {
+      logger.error(`IPC: update-searxng failed — ${err.message}`);
+      return { success: false, error: err.message };
     }
   });
 
@@ -537,8 +739,8 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
    * @param {{ prompt: string, style: string, quality: string }} payload
    * @returns {Promise<{ imagePath: string }|{ error: string }>}
    */
-  ipcMain.handle('generate-image', async (_event, { prompt, style, quality }) => {
-    logger.info(`IPC: generate-image — style: ${style}, quality: ${quality}, prompt: "${prompt?.slice(0, 80)}"`);
+  ipcMain.handle('generate-image', async (_event, { prompt, style, quality, referenceImageData, strength, aspect }) => {
+    logger.info(`IPC: generate-image — style: ${style}, quality: ${quality}, img2img: ${!!referenceImageData}, prompt: "${prompt?.slice(0, 80)}"`);
 
     if (!prompt || !prompt.trim()) {
       return { error: 'Prompt is required for image generation' };
@@ -549,6 +751,7 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
 
     const safeStyle = validStyles.includes(style) ? style : 'photorealistic';
     const safeQuality = validQualities.includes(quality) ? quality : 'standard';
+    const safeStrength = typeof strength === 'number' && strength >= 0.1 && strength <= 1.0 ? strength : 0.5;
 
     try {
       const onProgress = (percent) => {
@@ -557,11 +760,17 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
         }
       };
 
+      const imageModel = store.get('settings.models.image', null);
+
       const imageDataUrl = await orchestrator.generateImageWithVRAMSwap(
         prompt.trim(),
         safeStyle,
         safeQuality,
-        onProgress
+        onProgress,
+        referenceImageData || null,
+        safeStrength,
+        imageModel,
+        aspect
       );
 
       return { imagePath: imageDataUrl };
@@ -686,6 +895,64 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
     }
   });
 
+  /**
+   * Resets all persisted settings and setup state. Equivalent to a fresh install
+   * from the settings UI — the setup wizard will show on next launch.
+   */
+  ipcMain.handle('reset-setup', () => {
+    try {
+      logger.info('IPC: reset-setup — clearing store and reloading');
+      store.clear();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.reload();
+      }
+      return { success: true };
+    } catch (err) {
+      logger.error(`IPC: reset-setup failed — ${err.message}\n${err.stack}`);
+      return { success: false, error: err.message };
+    }
+  });
+
+
+  /**
+   * Re-downloads the currently selected image model (and its companion files).
+   * Progress is emitted via 'image-model-reinstall-progress' events: { percent, message }.
+   * Uses the HF token from store for gated models.
+   * @returns {{ success: boolean, error?: string }}
+   */
+  ipcMain.handle('reinstall-image-model', async () => {
+    const imageModelId = store.get('settings.models.image', null);
+    const installDir   = store.get('settings.installDir', null);
+    const hfToken      = store.get('settings.hfToken', null) || null;
+
+    if (!imageModelId) {
+      return { success: false, error: 'No image model configured — run setup first.' };
+    }
+    if (!installDir) {
+      return { success: false, error: 'No install directory configured — run setup first.' };
+    }
+
+    logger.info(`IPC: reinstall-image-model — model: ${imageModelId}`);
+
+    const emit = (percent, message) => {
+      if (!mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('image-model-reinstall-progress', { percent, message });
+      }
+    };
+
+    try {
+      emit(0, `Downloading ${imageModelId}…`);
+      await downloadImageCheckpoint(installDir, imageModelId, (pct) => {
+        emit(pct, pct < 100 ? `Downloading ${imageModelId}… ${pct}%` : 'Download complete');
+      }, hfToken);
+      logger.info(`IPC: reinstall-image-model — ${imageModelId} complete`);
+      emit(100, 'Done');
+      return { success: true };
+    } catch (err) {
+      logger.error(`IPC: reinstall-image-model failed — ${err.message}`);
+      return { success: false, error: err.message };
+    }
+  });
 
   /**
    * Sets the default model for a given capability. Validates the model exists in
@@ -809,12 +1076,32 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
   });
 
   /**
+   * Persists UI appearance settings (theme, fontSize) to electron-store.
+   * @param {{ theme: string, fontSize: string }} payload
+   * @returns {{ success: boolean, error?: string }}
+   */
+  ipcMain.handle('save-ui-settings', (_event, { theme, fontSize } = {}) => {
+    try {
+      const uiSettings = {
+        theme: typeof theme === 'string' ? theme : 'dark',
+        fontSize: typeof fontSize === 'string' ? fontSize : 'medium',
+      };
+      store.set('settings.ui', uiSettings);
+      logger.info(`IPC: UI settings saved — theme: ${uiSettings.theme}, fontSize: ${uiSettings.fontSize}`);
+      return { success: true };
+    } catch (err) {
+      logger.error(`IPC: save-ui-settings failed — ${err.message}\n${err.stack}`);
+      return { success: false, error: err.message };
+    }
+  });
+
+  /**
    * Persists chat settings (context window size and system prompt) to electron-store.
    * contextWindow must be between 512 and 32768 (inclusive).
    * @param {{ contextWindow: number, systemPrompt: string }} payload
    * @returns {{ success: boolean, error?: string }}
    */
-  ipcMain.handle('save-chat-settings', (_event, { contextWindow, systemPrompt } = {}) => {
+  ipcMain.handle('save-chat-settings', (_event, { contextWindow, systemPrompt, provider, customEndpoint, customApiKey } = {}) => {
     try {
       logger.info('IPC: save-chat-settings');
 
@@ -826,17 +1113,48 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
         };
       }
 
+      const validProvider = provider === 'custom' ? 'custom' : 'ollama';
+      const endpoint = typeof customEndpoint === 'string' && customEndpoint.trim()
+        ? customEndpoint.trim()
+        : 'http://localhost:1234';
+
       const chatSettings = {
         contextWindow: ctx,
         systemPrompt: typeof systemPrompt === 'string' ? systemPrompt : '',
+        provider: validProvider,
+        customEndpoint: endpoint,
       };
 
       store.set('settings.chat', chatSettings);
-      logger.info(`IPC: chat settings saved — contextWindow: ${ctx}, systemPrompt: ${chatSettings.systemPrompt.length} chars`);
+      // The key lives outside `settings` so get-settings never sends it back to the renderer.
+      // undefined = keep the saved key, '' = remove it.
+      if (typeof customApiKey === 'string') {
+        if (customApiKey.trim()) store.set('secrets.customApiKey', customApiKey.trim());
+        else store.delete('secrets.customApiKey');
+      }
+      logger.info(`IPC: chat settings saved — contextWindow: ${ctx}, provider: ${validProvider}, endpoint: ${endpoint}`);
 
       return { success: true };
     } catch (err) {
       logger.error(`IPC: save-chat-settings failed — ${err.message}\n${err.stack}`);
+      return { success: false, error: err.message };
+    }
+  });
+
+  /**
+   * Persists a HuggingFace access token to electron-store.
+   * Used when downloading gated models such as FLUX.2 Klein.
+   * @param {{ token: string }} payload
+   * @returns {{ success: boolean, error?: string }}
+   */
+  ipcMain.handle('save-hf-token', (_event, { token } = {}) => {
+    try {
+      const trimmed = typeof token === 'string' ? token.trim() : '';
+      store.set('settings.hfToken', trimmed);
+      logger.info(`IPC: HuggingFace token ${trimmed ? 'saved' : 'cleared'}`);
+      return { success: true };
+    } catch (err) {
+      logger.error(`IPC: save-hf-token failed — ${err.message}`);
       return { success: false, error: err.message };
     }
   });
@@ -912,6 +1230,85 @@ function registerHandlers(mainWindow, gameModeApi = {}) {
    */
   ipcMain.handle('get-game-mode', () => {
     return { gameModeActive: gameModeApi.getGameModeActive?.() ?? false };
+  });
+
+  // ─── System Updates ─────────────────────────────────────────────────────
+
+  function semverGt(a, b) {
+    const parse = (v) => v.split('.').map(Number);
+    const [aMaj, aMin, aPat] = parse(a);
+    const [bMaj, bMin, bPat] = parse(b);
+    if (aMaj !== bMaj) return aMaj > bMaj;
+    if (aMin !== bMin) return aMin > bMin;
+    return aPat > bPat;
+  }
+
+  /**
+   * Checks the installed and latest version of each managed service.
+   * Currently only covers Ollama. Returns a map of service → version info.
+   * @returns {Promise<{ ollama: { currentVersion: string|null, latestVersion: string|null, updateAvailable: boolean } }>}
+   */
+  ipcMain.handle('check-service-updates', async () => {
+    logger.info('IPC: check-service-updates');
+    try {
+      const [currentVersion, latestVersion] = await Promise.all([
+        getOllamaVersion(),
+        getLatestOllamaVersion(),
+      ]);
+
+      const updateAvailable =
+        !!currentVersion &&
+        !!latestVersion &&
+        semverGt(latestVersion, currentVersion);
+
+      logger.info(`IPC: check-service-updates — ollama current=${currentVersion}, latest=${latestVersion}`);
+      return { ollama: { currentVersion, latestVersion, updateAvailable, checkFailed: latestVersion === null } };
+    } catch (err) {
+      logger.error(`IPC: check-service-updates failed — ${err.message}`);
+      return { ollama: { currentVersion: null, latestVersion: null, updateAvailable: false, checkFailed: true } };
+    }
+  });
+
+  /**
+   * Downloads and installs the latest version of a service.
+   * Currently only 'ollama' is supported. Progress arrives via 'service-update-progress'
+   * events, completion via 'service-update-complete', errors via 'service-update-error'.
+   * @param {{ service: string }} payload
+   * @returns {Promise<{ success: boolean, error?: string }>}
+   */
+  ipcMain.handle('update-service', async (_event, { service } = {}) => {
+    logger.info(`IPC: update-service — service: ${service}`);
+
+    if (service !== 'ollama') {
+      return { success: false, error: `Unknown service: ${service}` };
+    }
+
+    function sendProgress(percent, message) {
+      if (!mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('service-update-progress', { service, percent, message });
+      }
+    }
+
+    try {
+      sendProgress(0, 'Stopping Ollama...');
+      await processManager.stopService('ollama').catch(() => {});
+      sendProgress(2, 'Downloading...');
+      await installOllama((percent) => {
+        sendProgress(2 + Math.floor(percent * 0.98), percent < 80 ? 'Downloading...' : percent < 90 ? 'Installing...' : 'Starting...');
+      });
+      sendProgress(100, 'Update complete');
+      if (!mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('service-update-complete', { service });
+      }
+      logger.info(`IPC: update-service — ${service} updated successfully`);
+      return { success: true };
+    } catch (err) {
+      logger.error(`IPC: update-service failed — ${err.message}`);
+      if (!mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('service-update-error', { service, error: err.message });
+      }
+      return { success: false, error: err.message };
+    }
   });
 
   logger.info('IPC handlers registered (Phase 5)');

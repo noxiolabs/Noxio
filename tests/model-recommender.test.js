@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-const { recommend, RECOMMENDATIONS } = require('../main/wizard/model-recommender');
+const { recommend, RECOMMENDATIONS } = require('../packages/core/dist/wizard/model-recommender');
 
 describe('RECOMMENDATIONS table', () => {
   it('has entries for all 5 VRAM tiers', () => {
@@ -42,17 +42,17 @@ describe('recommend()', () => {
 
   it('returns correct models for 10-18GB tier', () => {
     const result = recommend('10-18', ['chat', 'coding']);
-    expect(result.chat.model).toBe('qwen2.5:14b');
-    expect(result.chat.sizeGB).toBe(8.5);
-    expect(result.coding.model).toBe('qwen2.5-coder:14b');
-    expect(result.coding.sizeGB).toBe(8.5);
+    expect(result.chat.model).toBe('gemma4:26b');
+    expect(result.chat.sizeGB).toBe(16.0);
+    expect(result.coding.model).toBe('qwen3.5:9b');
+    expect(result.coding.sizeGB).toBe(6.6);
   });
 
   it('returns correct models for 6-10GB tier', () => {
     const result = recommend('6-10', ['chat', 'coding', 'image']);
-    expect(result.chat.model).toBe('qwen2.5:7b');
-    expect(result.coding.model).toBe('qwen2.5-coder:7b');
-    expect(result.image.model).toBe('SDXL-lightning');
+    expect(result.chat.model).toBe('gemma4:e4b');
+    expect(result.coding.model).toBe('qwen3.5:4b');
+    expect(result.image.model).toBe('FLUX.2-klein-4b-fp8');
   });
 
   it('includes voice with stt + tts fields when requested', () => {

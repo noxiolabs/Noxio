@@ -31,9 +31,15 @@ const VALID_RECEIVE_CHANNELS = [
   'model-pull-progress',      // { model: string, percent: number, status: string }
   'model-pull-complete',      // { model: string }
   'model-pull-error',         // { model: string, error: string }
+  'stream-thinking',          // token: string — reasoning tokens from think-capable models
+  'stream-error',             // error: string — fatal error from Ollama (model load failure, etc.)
   'routing-decision',         // { provider: string, model: string, conversationId: string, fallbackReason?: string }
   'open-settings',            // { section: string } — opens settings overlay from main process or external trigger
   'game-mode-changed',        // boolean — true when game mode activates, false when it deactivates
+  'service-update-progress',          // { service: string, percent: number, message: string }
+  'service-update-complete',          // { service: string }
+  'service-update-error',             // { service: string, error: string }
+  'image-model-reinstall-progress',   // { percent: number, message: string }
 ];
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -91,6 +97,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * @returns {Promise<{success: boolean}>}
    */
   startInstallation: (config) => ipcRenderer.invoke('start-installation', config),
+
+  /**
+   * Installs a capability not selected during the initial setup wizard.
+   * Reuses the full installer with idempotency — already-installed services are skipped.
+   * Progress arrives via 'install-progress' events, errors via 'install-error'.
+   * @param {string} capability - e.g. 'image', 'chat', 'coding'
+   * @param {string} [model] - Required for LLM capabilities; not needed for 'image'
+   * @returns {Promise<{success: boolean}>}
+   */
+  installAdditionalCapability: (capability, model) =>
+    ipcRenderer.invoke('install-additional-capability', { capability, model }),
 
   /**
    * Returns available filesystem drives with size information.
@@ -182,10 +199,37 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * Persists chat settings. contextWindow must be 512–32768.
    * @param {number} contextWindow
    * @param {string} systemPrompt
+   * @param {'ollama'|'custom'} [provider]
+   * @param {string} [customEndpoint]
+   * @param {string} [customApiKey] - undefined keeps the saved key, '' removes it
    * @returns {Promise<{success: boolean, error?: string}>}
    */
-  saveChatSettings: (contextWindow, systemPrompt) =>
-    ipcRenderer.invoke('save-chat-settings', { contextWindow, systemPrompt }),
+  saveChatSettings: (contextWindow, systemPrompt, provider, customEndpoint, customApiKey) =>
+    ipcRenderer.invoke('save-chat-settings', { contextWindow, systemPrompt, provider, customEndpoint, customApiKey }),
+
+  /**
+   * Persists a HuggingFace access token for downloading gated models.
+   * @param {string} token - HF token (empty string to clear)
+   * @returns {Promise<{success: boolean, error?: string}>}
+   */
+  saveHfToken: (token) =>
+    ipcRenderer.invoke('save-hf-token', { token }),
+
+  /**
+   * Re-downloads the currently installed image model and all companion files.
+   * Progress arrives via 'image-model-reinstall-progress' events: { percent, message }.
+   * @returns {Promise<{success: boolean, error?: string}>}
+   */
+  reinstallImageModel: () => ipcRenderer.invoke('reinstall-image-model'),
+
+  /**
+   * Persists UI appearance settings (theme, fontSize).
+   * @param {string} theme
+   * @param {string} fontSize
+   * @returns {Promise<{success: boolean, error?: string}>}
+   */
+  saveUiSettings: (theme, fontSize) =>
+    ipcRenderer.invoke('save-ui-settings', { theme, fontSize }),
 
   /**
    * Persists chat conversation history to electron-store.
@@ -223,6 +267,38 @@ contextBridge.exposeInMainWorld('electronAPI', {
   stopStream: () => ipcRenderer.invoke('stop-stream'),
 
   /**
+   * Extracts plain text from a PDF buffer.
+   * @param {number[]} buffer - PDF file as a plain number array
+   * @returns {Promise<{ text: string }|{ error: string }>}
+   */
+  extractPdfText: (buffer) => ipcRenderer.invoke('extract-pdf-text', { buffer }),
+
+  /**
+   * Searches via local SearXNG at localhost:8080 and returns up to 5 results.
+   * @param {string} query
+   * @returns {Promise<{ results: Array }|{ error: string }>}
+   */
+  searchWeb: (query) => ipcRenderer.invoke('search-web', { query }),
+
+  /**
+   * Checks whether the local SearXNG Docker container is running.
+   * @returns {Promise<{ running: boolean }>}
+   */
+  checkSearxngHealth: () => ipcRenderer.invoke('check-searxng-health'),
+
+  /**
+   * Starts the SearXNG Docker container.
+   * @returns {Promise<{ success: boolean, error?: string }>}
+   */
+  startSearxng: () => ipcRenderer.invoke('start-searxng'),
+
+  /**
+   * Pulls the latest SearXNG image and restarts the container.
+   * @returns {Promise<{ success: boolean, error?: string }>}
+   */
+  updateSearxng: () => ipcRenderer.invoke('update-searxng'),
+
+  /**
    * Starts image generation. Progress arrives via 'install-progress' events,
    * result via a completion event.
    * @param {string} prompt
@@ -230,8 +306,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * @param {string} quality
    * @returns {Promise<void>}
    */
-  generateImage: (prompt, style, quality) =>
-    ipcRenderer.invoke('generate-image', { prompt, style, quality }),
+  generateImage: (prompt, style, quality, referenceImageData = null, strength = 0.75, aspect = '1:1') =>
+    ipcRenderer.invoke('generate-image', { prompt, style, quality, referenceImageData, strength, aspect }),
 
   /**
    * Signals the main process that recording has started.
@@ -276,12 +352,33 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getInstallManifest: () => ipcRenderer.invoke('get-install-manifest'),
 
   /**
+   * Checks installed vs latest version for all managed services (Ollama).
+   * @returns {Promise<{ ollama: { currentVersion: string|null, latestVersion: string|null, updateAvailable: boolean } }>}
+   */
+  checkServiceUpdates: () => ipcRenderer.invoke('check-service-updates'),
+
+  /**
+   * Downloads and installs the latest version of a service.
+   * Progress arrives via 'service-update-progress', completion via 'service-update-complete',
+   * errors via 'service-update-error'.
+   * @param {string} service - e.g. 'ollama'
+   * @returns {Promise<{ success: boolean, error?: string }>}
+   */
+  updateService: (service) => ipcRenderer.invoke('update-service', { service }),
+
+  /**
    * Runs a full verification pass over the manifest, checking that installed
    * executables and model files still exist on disk.
    * Completion also fires the 'manifest-verified' event.
    * @returns {Promise<Object|null>} The updated manifest object
    */
   verifyInstallManifest: () => ipcRenderer.invoke('verify-install-manifest'),
+
+  /**
+   * Clears all persisted settings and reloads the app, returning to the setup wizard.
+   * @returns {Promise<{success: boolean, error?: string}>}
+   */
+  resetSetup: () => ipcRenderer.invoke('reset-setup'),
 
   // ─── Main → Renderer (event subscriptions) ──────────────────────────────
 

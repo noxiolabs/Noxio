@@ -75,26 +75,32 @@ Cloud support will be re-evaluated for v0.2. When re-added: local-first, privacy
 ## Repository Structure
 
 ```
-main/
-  index.js                    # Electron entry, BrowserWindow, loads preload.js
+packages/core/                # @noxio/core — the runtime. Plain Node, NO Electron imports.
+  src/                        # JS + TypeScript (allowJs); built by `npm run build:core` → dist/
+    index.ts                  # Public entry: kernel exports
+    kernel/
+      events.ts               # Event bus (service-status, vram-update, mode-ready) + Emit type
+      settings.ts             # Settings store injected by the host (setSettingsStore/getSettings)
+    infrastructure/
+      detector.js             # GPU/VRAM/RAM/OS/driver detection
+      installer.js            # Silent install orchestration (progress via an emit callback)
+      process-manager.js      # Start/stop/monitor all background services
+      orchestrator.js         # VRAM-aware mode switching
+      health-checker.js       # Polls service endpoints, publishes status on the bus
+      manifest.js             # Install-state manifest in the settings store
+    services/                 # ollama, comfyui, whisper, kokoro, openai-compat, web-search
+    wizard/                   # hardware-scan, model-recommender, model-downloader, installers
+    api/                      # Local OpenAI-compatible image API (port 11200) + job queue
+    utils/logger.js
+  scripts/                    # whisper_server.py, kokoro_server.py (spawned by process-manager)
+
+main/                         # The Electron app — a client of the core
+  index.js                    # Electron entry: window, tray; injects electron-store into the core
+                              # and forwards every core bus event to the renderer
   preload.js                  # contextBridge security bridge → window.electronAPI
-  infrastructure/
-    detector.js               # GPU/VRAM/RAM/OS/driver detection
-    installer.js              # Silent install orchestration
-    process-manager.js        # Start/stop/monitor all background services
-    orchestrator.js           # VRAM-aware mode switching
-    health-checker.js         # Polls service endpoints, emits status to renderer
-  services/
-    ollama.js                 # Ollama: pull, list, create, run, stop
-    comfyui.js                # ComfyUI image gen API wrapper
-    whisper.js                # faster-whisper transcription wrapper
-    kokoro.js                 # Kokoro TTS wrapper
-  wizard/
-    hardware-scan.js          # Wraps detector.js, returns capability object
-    model-recommender.js      # VRAM-aware model recommendations
-    model-downloader.js       # Ollama model pulls with progress events
   ipc/
-    handlers.js               # ALL IPC channel definitions
+    handlers.js               # ALL IPC channel definitions; passes per-request `emit`
+                              # callbacks (chat tokens, install progress) to core functions
 
 renderer/
   store/
@@ -132,6 +138,8 @@ Never blur these boundaries.
 
 **Rule:** All service management in main process. React UI only makes IPC calls. Non-negotiable.
 
+**Core rule:** `packages/core` never imports `electron` or `electron-store`, and never holds a window. Status that any client may want goes on the bus (`events.emit`); per-request output takes an `emit(channel, ...args)` callback from the caller; settings go through `getSettings()`. `tests/core-kernel.test.js` fails if a core module stops loading in plain Node. The app requires the core from `packages/core/dist`, so the core is built before `dev`, `build` and `test` (the npm scripts do this).
+
 ---
 
 ## IPC Channels
@@ -160,11 +168,13 @@ On 16GB VRAM (RTX 5080), only one major workload at a time.
 
 | Usable VRAM | Chat | Coding | Image |
 |---|---|---|---|
-| 18GB+ | qwen2.5:32b | qwen2.5-coder:14b | FLUX.1-dev-fp8 |
-| 10–18GB | qwen2.5:14b | qwen2.5-coder:14b | FLUX.1-schnell-fp8 |
-| 6–10GB | qwen2.5:7b | qwen2.5-coder:7b | SDXL-lightning |
-| 3–6GB | qwen2.5:3b | qwen2.5-coder:3b | SDXL 4-bit |
+| 18GB+ | gemma4:31b | qwen3.8:27b | FLUX.2-klein-9b-fp8 |
+| 10–18GB | gemma4:26b | qwen3.5:9b | FLUX.2-klein-9b-fp8 |
+| 6–10GB | gemma4:e4b | qwen3.5:4b | FLUX.2-klein-4b-fp8 |
+| 3–6GB | gemma4:e2b | qwen3.5:2b | SDXL 4-bit |
 | <3GB | Cloud API recommended | Cloud API recommended | Cloud API recommended |
+
+_Refreshed 2026-10-25 — `packages/core/src/wizard/model-recommender.js` is the source of truth; keep this table in sync._
 
 RTX 5080: 16GB VRAM, display consumes ~989MiB → ~15GB usable → effective tier: 10–18GB.
 
@@ -185,6 +195,13 @@ RTX 5080: 16GB VRAM, display consumes ~989MiB → ~15GB usable → effective tie
 ---
 
 ## Branch Strategy
+
+**MANDATORY: Never commit development work directly to `main`. Always create a branch before starting any work.**
+
+Before writing any code:
+1. Check current branch: `git branch`
+2. If on `main`, create and switch: `git checkout -b feature/[name]` or `fix/[name]`
+3. Only merge to `main` via PR after review — owner only
 
 | Branch | Purpose | Who merges |
 |---|---|---|
@@ -224,18 +241,19 @@ Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `style`
 
 | Command | Purpose |
 |---|---|
-| `npm run dev` | Start Electron in dev mode with hot reload |
-| `npm run build` | Build the React renderer for production |
+| `npm run dev` | Build the core, then run core watch + Vite + Electron with hot reload |
+| `npm run build:core` | Compile `packages/core/src` → `packages/core/dist` |
+| `npm run build` | Build the core and the React renderer for production |
 | `npm run package` | Package as Windows .exe installer |
 | `npm run lint` | Run ESLint |
-| `npm test` | Run unit tests |
+| `npm test` | Build the core, then run unit tests. `NOXIO_INTEGRATION=1` also runs the installer tests (real installs and model pulls) |
 
 ---
 
 ## Key Technical Facts (Critical — Don't Repeat These Mistakes)
 
-**RTX 5080 / Blackwell (sm_100):**
-- Most pre-2025 Docker/CUDA images don't include sm_100 kernels — will fail silently
+**RTX 5080 / Blackwell (sm_120):**
+- Most pre-2025 Docker/CUDA images don't include sm_120 kernels — will fail silently
 - Do NOT use secondary GPU (GTX 1650 Super) for display — causes PCIe frame copy, kills gaming FPS
 
 **Ollama configuration:**
@@ -287,9 +305,9 @@ Types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `style`
 
 **Startup sequence (main/index.js):**
 ```
-processManager.init(win)
+events.onAny(→ win.webContents.send); processManager.init()
 processManager.setPersistedPaths(...)   // MUST be before any startService()
-healthChecker.startPolling(win)
+healthChecker.startPolling()
 detectHardware()                         // eager warm-up, result cached
 processManager.startService('ollama')
 ```
@@ -390,7 +408,7 @@ All installed with `pip install --upgrade`.
 
 | Component | Specification |
 |---|---|
-| GPU | NVIDIA RTX 5080 16GB (Blackwell sm_100) |
+| GPU | NVIDIA RTX 5080 16GB (Blackwell sm_120) |
 | RAM | 32GB DDR5 7200MHz |
 | CPU | AMD Ryzen 9 9950X3D |
 | Storage | 2× SSD (C: system, E: AI workload) |
@@ -401,22 +419,18 @@ All installed with `pip install --upgrade`.
 
 ## Remaining Open Items (pre-v0.1)
 
-These are not yet fixed. Everything else from the 2026-03-25 audit has been resolved.
+_Last updated: 2026-04-03. Items below are genuinely open — completed items have been removed._
 
 | # | Priority | Finding | File |
 |---|---|---|---|
-| W3 | MEDIUM | Progress dots show 6 positions but `TOTAL_STEPS = 8`. | `renderer/pages/Setup/index.jsx` |
-| W6 | LOW | ModelsScreen JSDoc says "Screen 4", ReadyScreen says "Screen 6". Both are wrong. | `Setup/ModelsScreen.jsx`, `ReadyScreen.jsx` |
 | W7 | HIGH | No way to add capabilities post-wizard. Needs `install-additional-capability` IPC handler + "Manage capabilities" section in Settings. | `main/ipc/handlers.js`, `SettingsOverlay.jsx` |
 | S2 | MEDIUM | No Services/Capabilities section in Settings. Users can't see installed services or add new ones. | `renderer/components/SettingsOverlay.jsx` |
-| S3 | MEDIUM | `openExternal` not exposed in preload — API key URLs in CloudSection are plain text only. | `main/preload.js`, `CloudSection.jsx` |
-| S6 | MEDIUM | `settings.chat.contextWindow` persisted but `ollama.js` always uses hardcoded `num_ctx: 4096`. Setting has no effect. | `main/services/ollama.js`, `ChatSection.jsx` |
 | N4 | LOW | Settings gear always opens on Models tab. Should remember last active section. | `renderer/components/Sidebar.jsx` |
 | C5 | LOW | Code blocks in MessageBubble have no copy-to-clipboard button. | `Chat/MessageBubble.jsx` |
 | C6 | LOW | Conversations can't be renamed. Add inline double-click rename. | `Chat/ConversationSidebar.jsx` |
-| C7 | LOW | Cloud routing button in ChatInput has no label or tooltip. | `Chat/ChatInput.jsx` |
-| CR4 | LOW | Save image uses `<a>` tag hack. Should use native save dialog via `save-image` IPC. | `Create/ImageGallery.jsx` |
 | CR5 | LOW | No negative prompt field. Add expandable Advanced section. | `Create/index.jsx` |
+
+_Resolved since last update: W3 (progress dots), W6 (JSDoc screen numbers), S3 (openExternal — cloud removed), S6 (context length wired), C7 (cloud button — cloud removed), CR4 (save image confirmed working)._
 
 ---
 

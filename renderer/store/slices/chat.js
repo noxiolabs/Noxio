@@ -68,16 +68,32 @@ const chatSlice = createSlice({
      * the streaming placeholder for the assistant's response.
      */
     sendMessage(state, action) {
-      const { content } = action.payload;
+      const { content, attachments, webSearchUsed } = action.payload;
       const conv = state.conversations.find((c) => c.id === state.activeConversationId);
       if (!conv) return;
 
       // Add user message
-      conv.messages.push({ id: nanoid(), role: 'user', content, createdAt: Date.now() });
+      const userMessage = {
+        id: nanoid(),
+        role: 'user',
+        content,
+        attachments: attachments ?? [],
+        webSearchUsed: webSearchUsed ?? false,
+        createdAt: Date.now(),
+      };
+      conv.messages.push(userMessage);
 
       // Add empty assistant placeholder to stream into
       const assistantMsgId = nanoid();
-      conv.messages.push({ id: assistantMsgId, role: 'assistant', content: '', createdAt: Date.now() });
+      const assistantMessage = {
+        id: assistantMsgId,
+        role: 'assistant',
+        content: '',
+        attachments: [],
+        thinking: '',
+        createdAt: Date.now(),
+      };
+      conv.messages.push(assistantMessage);
 
       state.streaming = true;
       state.streamingMessageId = assistantMsgId;
@@ -93,6 +109,18 @@ const chatSlice = createSlice({
       if (!conv || !state.streamingMessageId) return;
       const msg = conv.messages.find((m) => m.id === state.streamingMessageId);
       if (msg) msg.content += token;
+    },
+
+    /**
+     * Appends a reasoning/thinking token to the currently streaming message.
+     * Triggered by 'stream-thinking' IPC event (native Ollama think API).
+     */
+    appendThinkingToken(state, action) {
+      const token = action.payload;
+      const conv = state.conversations.find((c) => c.id === state.activeConversationId);
+      if (!conv || !state.streamingMessageId) return;
+      const msg = conv.messages.find((m) => m.id === state.streamingMessageId);
+      if (msg) msg.thinking = (msg.thinking ?? '') + token;
     },
 
     /**
@@ -130,6 +158,21 @@ const chatSlice = createSlice({
     },
 
     /**
+     * Reactivates streaming into the last (empty) assistant message for retry.
+     * Used when Ollama returns an empty response because the model is still loading.
+     */
+    retryLastMessage(state) {
+      const conv = state.conversations.find((c) => c.id === state.activeConversationId);
+      if (!conv || conv.messages.length === 0) return;
+      const last = conv.messages[conv.messages.length - 1];
+      if (last?.role !== 'assistant') return;
+      last.content = '';
+      last.thinking = '';
+      state.streaming = true;
+      state.streamingMessageId = last.id;
+    },
+
+    /**
      * Replaces conversations with persisted data loaded from electron-store.
      * Dispatched once at app startup by ipc-middleware after calling load-chat-history.
      * @param {Array} action.payload - Array of persisted conversation objects
@@ -149,7 +192,9 @@ export const {
   setActiveConversation,
   sendMessage,
   appendStreamToken,
+  appendThinkingToken,
   finaliseStream,
+  retryLastMessage,
   deleteConversation,
   setSelectedModel,
   hydrateConversations,

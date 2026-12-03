@@ -3,33 +3,37 @@
  * @description Unit tests for the setup wizard installer orchestrator.
  * Tests verify event structure and no-throw behaviour without real services running.
  * Full integration tests require Ollama, Python, and network access.
+ *
+ * These run the real installer (it pulls models through a running Ollama), so
+ * they are opt-in: NOXIO_INTEGRATION=1 npm test
  */
 
 import { describe, it, expect } from 'vitest';
-import { runInstallation } from '../main/infrastructure/installer';
 
-/** Creates a fake mainWindow that records all install-progress and install-error events. */
-function makeMainWindow() {
+const integration = process.env.NOXIO_INTEGRATION === '1';
+import { runInstallation } from '../packages/core/dist/infrastructure/installer';
+import { setSettingsStore, createMemoryStore } from '../packages/core/dist';
+
+setSettingsStore(createMemoryStore());
+
+/** Creates an emit callback that records the payload of every install event. */
+function makeEmit() {
   const events = [];
-  return {
-    isDestroyed: () => false,
-    webContents: {
-      send: (_channel, data) => events.push(data),
-    },
-    events,
-  };
+  const emit = (_channel, data) => events.push(data);
+  emit.events = events;
+  return emit;
 }
 
-describe('runInstallation() — services not available', () => {
+describe.skipIf(!integration)('runInstallation() — services not available', () => {
   it('returns { success: false } when Ollama installation fails (no network in test)', async () => {
-    const win = makeMainWindow();
+    const emit = makeEmit();
     // Ollama is not installed and cannot be downloaded in test env
     const result = await runInstallation({
       capabilities: ['chat'],
       models: { chat: 'qwen2.5:14b' },
       installDir: null,
       installedServices: {},
-      mainWindow: win,
+      emit,
     });
     // Installer never throws — it always returns { success: boolean }
     expect(result).toHaveProperty('success');
@@ -37,29 +41,29 @@ describe('runInstallation() — services not available', () => {
   });
 
   it('never throws — always resolves with { success: boolean }', async () => {
-    const win = makeMainWindow();
+    const emit = makeEmit();
     await expect(
       runInstallation({
         capabilities: ['chat', 'coding'],
         models: { chat: 'qwen2.5:14b', coding: 'qwen2.5-coder:14b' },
         installDir: null,
         installedServices: {},
-        mainWindow: win,
+        emit,
       })
     ).resolves.toHaveProperty('success');
   });
 
   it('all emitted install-progress events have step, percent, and message fields', async () => {
-    const win = makeMainWindow();
+    const emit = makeEmit();
     await runInstallation({
       capabilities: ['chat'],
       models: { chat: 'qwen2.5:14b' },
       installDir: null,
       installedServices: {},
-      mainWindow: win,
+      emit,
     });
     // Filter to only install-progress events (install-error events have different shape)
-    const progressEvents = win.events.filter((e) => 'percent' in e);
+    const progressEvents = emit.events.filter((e) => 'percent' in e);
     progressEvents.forEach((e) => {
       expect(e).toHaveProperty('step');
       expect(e).toHaveProperty('percent');
@@ -69,14 +73,14 @@ describe('runInstallation() — services not available', () => {
   });
 
   it('emits at least one event for the install-ollama step', async () => {
-    const win = makeMainWindow();
+    const emit = makeEmit();
     await runInstallation({
       capabilities: [],
       models: {},
       installDir: null,
       installedServices: {},
-      mainWindow: win,
+      emit,
     });
-    expect(win.events.some((e) => e.step === 'install-ollama')).toBe(true);
+    expect(emit.events.some((e) => e.step === 'install-ollama')).toBe(true);
   });
 });

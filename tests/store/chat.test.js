@@ -227,3 +227,53 @@ describe('setSelectedModel', () => {
     expect(state.selectedModel).toBeNull();
   });
 });
+
+// ─── sendMessage with attachments ─────────────────────────────────────────
+
+describe('sendMessage with attachments', () => {
+  it('stores attachment metadata on the user message', () => {
+    const state0 = stateWithConversation();
+    const state1 = reducer(state0, sendMessage({
+      content: 'Look at this',
+      attachments: [{ name: 'photo.png', type: 'image' }],
+    }));
+    const conv = state1.conversations[0];
+    const userMsg = conv.messages[0];
+    expect(userMsg.role).toBe('user');
+    expect(userMsg.attachments).toEqual([{ name: 'photo.png', type: 'image' }]);
+  });
+
+  it('stores empty array when no attachments provided', () => {
+    const state0 = stateWithConversation();
+    const state1 = reducer(state0, sendMessage({ content: 'Hello' }));
+    const userMsg = state1.conversations[0].messages[0];
+    expect(userMsg.attachments).toEqual([]);
+  });
+});
+
+// ─── sendMessage with webSearchUsed ──────────────────────────────────────
+
+describe('sendMessage with webSearchUsed', () => {
+  it('sets webSearchUsed on user message when flag is true', () => {
+    const state0 = stateWithConversation();
+    const state1 = reducer(state0, sendMessage({
+      content: 'what is nodejs',
+      attachments: [],
+      webSearchUsed: true,
+    }));
+    const conv = state1.conversations[0];
+    const userMsg = conv.messages.find((m) => m.role === 'user');
+    expect(userMsg.webSearchUsed).toBe(true);
+  });
+
+  it('defaults webSearchUsed to false when not provided', () => {
+    const state0 = stateWithConversation();
+    const state1 = reducer(state0, sendMessage({
+      content: 'hello',
+      attachments: [],
+    }));
+    const conv = state1.conversations[0];
+    const userMsg = conv.messages.find((m) => m.role === 'user');
+    expect(userMsg.webSearchUsed).toBe(false);
+  });
+});

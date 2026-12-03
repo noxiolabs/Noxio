@@ -21,6 +21,7 @@ import { nanoid } from '@reduxjs/toolkit';
 import { useSelector } from 'react-redux';
 import StyleSelector from './StyleSelector';
 import QualitySelector from './QualitySelector';
+import AspectSelector from './AspectSelector';
 import ImageGallery from './ImageGallery';
 
 export default function CreatePanel() {
@@ -28,11 +29,15 @@ export default function CreatePanel() {
   const [prompt, setPrompt]           = useState('');
   const [style, setStyle]             = useState('photorealistic');
   const [quality, setQuality]         = useState('standard');
+  const [aspect, setAspect]           = useState('1:1');
+  const isKlein = useSelector((s) => s.settings.models.image)?.startsWith('FLUX.2-klein');
   const [isGenerating, setIsGenerating] = useState(false);
   const [progress, setProgress]       = useState(0);
   const [currentImage, setCurrentImage] = useState(null);
   const [gallery, setGallery]         = useState([]);
   const [error, setError]             = useState('');
+  const [referenceImage, setReferenceImage] = useState(null); // { dataUrl, name }
+  const [strength, setStrength]       = useState(0.5);
 
   /** Ref to the progress listener so we can remove it on unmount */
   const progressListenerRef = useRef(null);
@@ -66,7 +71,7 @@ export default function CreatePanel() {
 
     try {
       const result = window.electronAPI
-        ? await window.electronAPI.generateImage(trimmedPrompt, style, quality)
+        ? await window.electronAPI.generateImage(trimmedPrompt, style, quality, referenceImage?.dataUrl ?? null, strength, aspect)
         : { error: 'electronAPI not available' };
 
       if (result?.error) {
@@ -100,11 +105,28 @@ export default function CreatePanel() {
     setCurrentImage(image);
   }
 
+  function loadReferenceFile(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    const reader = new FileReader();
+    reader.onload = (e) => setReferenceImage({ dataUrl: e.target.result, name: file.name });
+    reader.readAsDataURL(file);
+  }
+
+  function handleReferenceInputChange(e) {
+    loadReferenceFile(e.target.files[0]);
+    e.target.value = '';
+  }
+
+  function handleReferenceDrop(e) {
+    e.preventDefault();
+    loadReferenceFile(e.dataTransfer.files[0]);
+  }
+
   if (comfyuiStatus === 'not-installed') {
     return (
       <div className="flex flex-col items-center justify-center h-full text-center gap-3 p-8">
-        <p className="text-white/60 text-sm">Image generation is not set up.</p>
-        <p className="text-white/40 text-xs">ComfyUI was not installed during setup. To enable image generation, go to Settings and add the Images capability.</p>
+        <p className="text-fg/60 text-sm">Image generation is not set up.</p>
+        <p className="text-fg-faint text-xs">ComfyUI was not installed during setup. To enable image generation, go to Settings and add the Images capability.</p>
       </div>
     );
   }
@@ -112,30 +134,87 @@ export default function CreatePanel() {
   return (
     <div className="flex h-full overflow-hidden">
       {/* Left column: controls */}
-      <div className="w-[300px] flex-shrink-0 flex flex-col gap-5 p-5 border-r border-zinc-800/60 overflow-y-auto">
+      <div className="w-[300px] flex-shrink-0 flex flex-col gap-5 p-5 border-r border-stroke overflow-y-auto">
         <div>
-          <p className="text-sm font-semibold text-zinc-200 mb-1">Create</p>
-          <p className="text-xs text-zinc-500">Generate images with local AI</p>
+          <p className="text-sm font-semibold text-fg mb-1">Create</p>
+          <p className="text-xs text-fg-dim">Generate images with local AI</p>
         </div>
 
         {/* Prompt */}
         <div>
-          <p className="text-[10px] text-zinc-500 uppercase tracking-wider mb-2">Prompt</p>
+          <p className="text-[10px] text-fg-dim uppercase tracking-wider mb-2">Prompt</p>
           <textarea
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             disabled={isGenerating}
             placeholder="Describe the image you want to create..."
             rows={5}
-            className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-2.5 text-sm text-zinc-100 placeholder-zinc-600 resize-none focus:outline-none focus:border-violet-500/60 transition-colors disabled:opacity-50"
+            className="w-full bg-panel border border-card rounded-lg px-3 py-2.5 text-sm text-fg placeholder-fg-faint resize-none focus:outline-none focus:border-accent/60 transition-colors disabled:opacity-50"
             onKeyDown={(e) => {
               if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) handleGenerate();
             }}
           />
         </div>
 
+        {/* Reference image (img2img) */}
+        <div>
+          <p className="text-[10px] text-fg-dim uppercase tracking-wider mb-2">Reference Image</p>
+          {referenceImage ? (
+            <div className="flex flex-col gap-2">
+              <div className="relative rounded-lg overflow-hidden border border-stroke">
+                <img src={referenceImage.dataUrl} alt="reference" className="w-full h-24 object-cover" />
+                <button
+                  onClick={() => setReferenceImage(null)}
+                  disabled={isGenerating}
+                  className="absolute top-1 right-1 bg-black/60 hover:bg-black/80 text-white rounded p-0.5 transition-colors disabled:opacity-40"
+                  title="Remove reference image"
+                >
+                  <XIcon />
+                </button>
+              </div>
+              {isKlein ? (
+                <p className="text-[10px] text-fg-faint">Crop tightly to the subject for the most accurate result.</p>
+              ) : (
+                <div>
+                  <div className="flex justify-between text-[10px] text-fg-dim mb-1">
+                    <span>Influence</span>
+                    <span>{Math.round(strength * 100)}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min="0.1"
+                    max="1"
+                    step="0.05"
+                    value={strength}
+                    onChange={(e) => setStrength(parseFloat(e.target.value))}
+                    disabled={isGenerating}
+                    className="w-full accent-accent disabled:opacity-50"
+                  />
+                  <div className="flex justify-between text-[9px] text-fg-faint mt-0.5">
+                    <span>Subtle</span>
+                    <span>Ignore reference</span>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <label
+              className="flex flex-col items-center justify-center gap-1.5 w-full h-20 border border-dashed border-stroke rounded-lg cursor-pointer hover:border-accent/60 hover:bg-accent/5 transition-colors"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={handleReferenceDrop}
+            >
+              <UploadIcon />
+              <span className="text-[10px] text-fg-faint">Click or drop an image</span>
+              <input type="file" accept="image/*" className="hidden" onChange={handleReferenceInputChange} disabled={isGenerating} />
+            </label>
+          )}
+        </div>
+
         {/* Style selector */}
         <StyleSelector value={style} onChange={setStyle} disabled={isGenerating} />
+
+        {/* Aspect ratio selector */}
+        {isKlein && <AspectSelector value={aspect} onChange={setAspect} disabled={isGenerating} />}
 
         {/* Quality selector */}
         <QualitySelector value={quality} onChange={setQuality} disabled={isGenerating} />
@@ -144,7 +223,7 @@ export default function CreatePanel() {
         <button
           onClick={handleGenerate}
           disabled={isGenerating || !prompt.trim()}
-          className="w-full py-2.5 rounded-lg bg-violet-600 hover:bg-violet-500 disabled:opacity-40 disabled:cursor-not-allowed text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2"
+          className="w-full py-2.5 rounded-lg bg-accent hover:bg-accent/80 disabled:opacity-40 disabled:cursor-not-allowed text-sm font-semibold text-white transition-colors flex items-center justify-center gap-2"
         >
           {isGenerating ? (
             <>
@@ -158,9 +237,9 @@ export default function CreatePanel() {
 
         {/* Progress bar */}
         {isGenerating && (
-          <div className="w-full bg-zinc-800 rounded-full h-1.5 overflow-hidden">
+          <div className="w-full bg-card rounded-full h-1.5 overflow-hidden">
             <div
-              className="h-full bg-violet-500 rounded-full transition-all duration-300 ease-out"
+              className="h-full bg-accent rounded-full transition-all duration-300 ease-out"
               style={{ width: `${progress}%` }}
             />
           </div>
@@ -173,7 +252,7 @@ export default function CreatePanel() {
           </p>
         )}
 
-        <p className="text-[10px] text-zinc-700 mt-auto">
+        <p className="text-[10px] text-fg-dim mt-auto">
           Tip: press Ctrl+Enter to generate
         </p>
       </div>
@@ -192,17 +271,27 @@ export default function CreatePanel() {
 
 function SpinnerIcon() {
   return (
-    <svg
-      className="animate-spin"
-      width="14"
-      height="14"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2.5"
-      strokeLinecap="round"
-    >
+    <svg className="animate-spin" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
       <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+    </svg>
+  );
+}
+
+function UploadIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className="text-fg-faint">
+      <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+      <polyline points="17 8 12 3 7 8" />
+      <line x1="12" y1="3" x2="12" y2="15" />
+    </svg>
+  );
+}
+
+function XIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round">
+      <line x1="18" y1="6" x2="6" y2="18" />
+      <line x1="6" y1="6" x2="18" y2="18" />
     </svg>
   );
 }

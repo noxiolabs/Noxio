@@ -144,3 +144,11 @@ release/
 # OS
 .DS_Store
 Thumbs.db
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Private planning notes (kept local)
+TASKS.md
