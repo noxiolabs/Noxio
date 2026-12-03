@@ -32,6 +32,9 @@ function startStub() {
       if (last.role === 'user' && /SENDJOB/.test(last.content)) {
         // A small model's habit: send_job (even when not offered) instead of hand_off.
         ev({ tool_calls: [{ index: 0, id: 'c2', type: 'function', function: { name: 'send_job', arguments: JSON.stringify({ node: 'claude', task: 'x' }) } }] }, 'tool_calls');
+      } else if (last.role === 'user' && /TOLAPTOP/.test(last.content)) {
+        // Seen live: the machine name passed as the model too.
+        ev({ tool_calls: [{ index: 0, id: 'c3', type: 'function', function: { name: 'hand_off', arguments: JSON.stringify({ to: 'laptop', model: 'laptop' }) } }] }, 'tool_calls');
       } else if (last.role === 'user' && /HAND/.test(last.content) && b.tools?.some((t) => t.function.name === 'hand_off')) {
         ev({ tool_calls: [{ index: 0, id: 'c1', type: 'function', function: { name: 'hand_off', arguments: JSON.stringify({ to: 'claude', reason: 'test work' }) } }] }, 'tool_calls');
       } else {
@@ -168,5 +171,13 @@ describe('chat bridge', () => {
     await api(`/noxio/chats/${d.id}/messages`, { method: 'POST', body: JSON.stringify({ content: 'hi, run a background job later' }) });
     await settle(d.id, 2);
     expect(offered.at(-1)).toContain('send_job');
+  });
+
+  it("treats a machine name given as the model as that machine's default model", async () => {
+    const c = (await api('/noxio/chats', { method: 'POST', body: '{}' })).body;
+    await api(`/noxio/chats/${c.id}/messages`, { method: 'POST', body: JSON.stringify({ content: 'TOLAPTOP list my games folder' }) });
+    const chat = await settle(c.id, 2);
+    expect(chat.messages[1]).toMatchObject({ by: 'noxio', handoff: { to: 'stub/orch' } });
+    expect(chat.responder).toBe('stub/orch');
   });
 });
