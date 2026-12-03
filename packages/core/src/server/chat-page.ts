@@ -59,6 +59,7 @@ details.steps div { font-family:ui-monospace, Menlo, Consolas, monospace; white-
 .body p { margin:0 0 8px; } .body p:last-child { margin-bottom:0; }
 .body h1, .body h2, .body h3, .body h4 { margin:10px 0 6px; line-height:1.3; } .body h1 { font-size:1.25em; } .body h2 { font-size:1.15em; } .body h3, .body h4 { font-size:1.05em; }
 .body ul, .body ol { margin:4px 0 8px; padding-left:22px; }
+.body hr { border:0; border-top:1px solid var(--line); margin:10px 0; }
 .body blockquote { margin:6px 0; padding-left:10px; border-left:3px solid var(--line); color:var(--dim); }
 pre, code { font-family:ui-monospace, Menlo, Consolas, monospace; font-size:13px; }
 .code { position:relative; margin:6px 0; }
@@ -167,6 +168,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     t.split('\n').forEach(function (line) {
       var mm;
       if ((mm = line.match(/^\u0000(\d+)\u0000$/))) { flush(); out.push('<div class="code"><button type="button" class="small cp" data-code="' + mm[1] + '">Copy</button><pre><code>' + blocks[+mm[1]] + '</code></pre></div>'); return; }
+      if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { flush(); out.push('<hr>'); return; }
       if ((mm = line.match(/^(#{1,4})\s+(.*)$/))) { flush(); out.push('<h' + mm[1].length + '>' + inline(mm[2]) + '</h' + mm[1].length + '>'); return; }
       if ((mm = line.match(/^\s*[-*+]\s+(.*)$/)) || (mm = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
         var kind = /^\s*\d/.test(line) ? 'ol' : 'ul';

@@ -28,7 +28,11 @@ function startStub() {
       const b = JSON.parse(body);
       const last = b.messages[b.messages.length - 1];
       let out;
-      if (last.role === 'tool') out = { content: `result: ${last.content}` };
+      const anyUser = (re) => b.messages.some((m) => m.role === 'user' && typeof m.content === 'string' && re.test(m.content));
+      if (anyUser(/STUBBORN/) && last.role === 'user') out = { content: 'Call them on +91 98765 43210.' };
+      else if (last.role === 'user' && /Noxio check/.test(last.content)) out = { content: "I haven't checked their email; I can read their Contact page." };
+      else if (last.role === 'user' && /EMAIL/.test(last.content)) out = { content: 'Write to hi@example.in.' };
+      else if (last.role === 'tool') out = { content: `result: ${last.content}` };
       else if (/LIST/.test(last.content) && b.tools?.some((t) => t.function.name === 'list_dir')) out = { tool_calls: [{ index: 0, id: 'c-list', type: 'function', function: { name: 'list_dir', arguments: '{}' } }] };
       else if (/STUCK/.test(last.content)) out = { tool_calls: [{ index: 0, id: 'c-ask', type: 'function', function: { name: 'ask_claude', arguments: JSON.stringify({ question: 'how do I list hidden files?' }) } }] };
       else if (/RUN (.+)/.test(last.content)) out = { tool_calls: [{ index: 0, id: `c-${Date.now()}`, type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ command: last.content.match(/RUN (.+)/)[1] }) } }] };
@@ -141,6 +145,26 @@ describe('PC models with tools in the chat', () => {
   });
 });
 
+describe('fact check for models without tools', () => {
+  it('gets one rewrite without the unbacked detail', async () => {
+    const c = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'laptop' }) })).body.id;
+    await say(c, 'EMAIL of the shop?');
+    const m = (await settle(c, 2)).messages[1];
+    expect(m.content).toBe("I haven't checked their email; I can read their Contact page.");
+    expect(m.steps).toEqual(['⚠ rewriting without details nothing backs up: hi@example.in']);
+    expect(m.unverified).toBeUndefined();
+  });
+
+  it('flags what is still unbacked after the rewrite', async () => {
+    const c = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'laptop' }) })).body.id;
+    await say(c, 'STUBBORN phone?');
+    const m = (await settle(c, 2)).messages[1];
+    expect(m.unverified).toEqual(['+91 98765 43210']);
+    expect(m.content).toMatch(/⚠ Not found in anything read for this reply, may be wrong: `\+91 98765 43210`$/);
+    expect(m.status).toBe('done');
+  });
+});
+
 describe('ask_claude', () => {
   it('gets directions from Claude and passes them back to the model, logged in the steps', async () => {
     process.env.FAKE_JUDGE_REPLY = 'Use ls -la in the folder.';
@@ -155,6 +179,24 @@ describe('ask_claude', () => {
 describe('Auto mode', () => {
   let id;
   const steps = async (n) => (await settle(id, n)).messages[n - 1];
+
+  it('asks the model once to check details it never read, and shows only the new reply', async () => {
+    const c = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'lab' }) })).body.id;
+    await say(c, 'EMAIL of the shop?');
+    const chat = await settle(c, 2);
+    expect(chat.messages[1].content).toBe("I haven't checked their email; I can read their Contact page.");
+    expect(chat.messages[1].steps).toEqual(["⚠ checking details it hadn't read: hi@example.in"]);
+    expect(chat.messages[1].unverified).toBeUndefined();
+  });
+
+  it('flags details that are still unsourced after the check', async () => {
+    const c = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'lab' }) })).body.id;
+    await say(c, 'STUBBORN phone?');
+    const chat = await settle(c, 2);
+    expect(chat.messages[1].content).toBe('Call them on +91 98765 43210.\n\n---\n⚠ Not found in anything read for this reply, may be wrong: `+91 98765 43210`');
+    expect(chat.messages[1].unverified).toEqual(['+91 98765 43210']);
+    expect(chat.messages[1].status).toBe('done');
+  });
 
   it('runs read-only commands without asking, and logs it', async () => {
     id = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'lab', auto: true }) })).body.id;

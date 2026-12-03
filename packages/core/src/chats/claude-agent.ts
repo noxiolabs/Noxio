@@ -45,6 +45,8 @@ export interface AgentTurnOptions {
   approvalTimeoutMs: number;
   onText: (delta: string) => void;
   onStep: (line: string) => void;
+  /** What each tool returned (text), e.g. for checking the reply's details against it. */
+  onToolResult?: (text: string) => void;
   /** Resolves true to allow. */
   askApproval: (a: AgentApproval) => Promise<boolean>;
 }
@@ -137,6 +139,12 @@ export function runClaudeAgent(o: AgentTurnOptions): Promise<AgentTurnResult> {
           needsGap = false;
           text += t;
           o.onText(t);
+        }
+      } else if (ev.type === 'user' && o.onToolResult) {
+        for (const c of ev.message?.content ?? []) {
+          if (c.type !== 'tool_result') continue;
+          const t = typeof c.content === 'string' ? c.content : (c.content ?? []).map((x: any) => (x.type === 'text' ? x.text : '')).join('\n');
+          if (t) o.onToolResult(t);
         }
       } else if (ev.type === 'assistant') {
         for (const c of ev.message?.content ?? []) if (c.type === 'tool_use') o.onStep(describeToolUse(c.name, c.input ?? {}));

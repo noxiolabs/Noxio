@@ -148,3 +148,13 @@ describe('Auto mode for Claude sessions', () => {
     expect(chat.messages[1].content).toBe('edit allowed');
   });
 });
+
+describe('fact check for Claude', () => {
+  it('flags details its tools never returned, and accepts the ones they did', async () => {
+    const id = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'claude' }) })).body.id;
+    await say(id, 'CONTACT email of the shop?');
+    const m = (await settle(id, 2)).messages[1];
+    expect(m.unverified).toEqual(['hi@shop.in']);
+    expect(m.content).toMatch(/^Email hello@shop\.in or hi@shop\.in\.\n\n---\n⚠ Not found/);
+  });
+});
