@@ -37,6 +37,14 @@ rl.on('line', (line) => {
   if (process.env.FAKE_AGENT_LOG) fs.appendFileSync(process.env.FAKE_AGENT_LOG, JSON.stringify({ args, cwd: process.cwd(), prompt, images }) + '\n');
   out({ type: 'system', subtype: 'init', session_id: sid });
   const end = (t) => { out({ type: 'result', subtype: 'success', is_error: false, result: t, session_id: sid }); };
+  if (/CONTACT/.test(prompt)) {
+    // Reads a page (tool result has the real email), then also names one it never read.
+    out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't2', name: 'WebFetch', input: { url: 'https://shop.example/contact' } }] } });
+    out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 't2', content: [{ type: 'text', text: 'Contact us: hello@shop.in' }] }] } });
+    text('Email hello@shop.in or hi@shop.in.');
+    end('Email hello@shop.in or hi@shop.in.');
+    return;
+  }
   if (/EDIT/.test(prompt)) {
     out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'echo hi >> notes.txt', description: 'Add a line to notes.txt' } }] } });
     out({ type: 'control_request', request_id: 'req-1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'echo hi >> notes.txt', description: 'Add a line to notes.txt' }, description: 'Add a line to notes.txt' } });

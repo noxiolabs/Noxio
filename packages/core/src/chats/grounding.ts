@@ -112,10 +112,12 @@ export function unverifiedFacts(reply: string, sources: string[], ownNames: stri
 }
 
 /** The message that asks the model, once, to check or drop the unsourced details. */
-export function groundingNudge(facts: Fact[]): string {
+export function groundingNudge(facts: Fact[], canCheck = true): string {
   return [
-    `(Noxio check, not from the user) Your reply has details that are not in anything you read for this message: ${facts.map((f) => f.text).join(', ')}.`,
-    'Before it goes to the user, check them now with your tools (for example read the page that would list them), or write the reply again without them and say you have not checked. Do not guess.',
+    `(Noxio check, not from the user) Your reply has details that are not in anything ${canCheck ? 'you read for this message' : 'in this chat'}: ${facts.map((f) => f.text).join(', ')}.`,
+    canCheck
+      ? 'Before it goes to the user, check them now with your tools (for example read the page that would list them), or write the reply again without them and say you have not checked. Do not guess.'
+      : "You can't look things up in this chat, so write the reply again without them and say you haven't checked them; the user can ask a model with tools to look them up. Do not guess.",
     'Write the whole reply again; your earlier draft is not shown to the user.',
   ].join(' ');
 }

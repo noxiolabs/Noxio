@@ -145,6 +145,26 @@ describe('PC models with tools in the chat', () => {
   });
 });
 
+describe('fact check for models without tools', () => {
+  it('gets one rewrite without the unbacked detail', async () => {
+    const c = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'laptop' }) })).body.id;
+    await say(c, 'EMAIL of the shop?');
+    const m = (await settle(c, 2)).messages[1];
+    expect(m.content).toBe("I haven't checked their email; I can read their Contact page.");
+    expect(m.steps).toEqual(['⚠ rewriting without details nothing backs up: hi@example.in']);
+    expect(m.unverified).toBeUndefined();
+  });
+
+  it('flags what is still unbacked after the rewrite', async () => {
+    const c = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'laptop' }) })).body.id;
+    await say(c, 'STUBBORN phone?');
+    const m = (await settle(c, 2)).messages[1];
+    expect(m.unverified).toEqual(['+91 98765 43210']);
+    expect(m.content).toMatch(/⚠ Not found in anything read for this reply, may be wrong: `\+91 98765 43210`$/);
+    expect(m.status).toBe('done');
+  });
+});
+
 describe('ask_claude', () => {
   it('gets directions from Claude and passes them back to the model, logged in the steps', async () => {
     process.env.FAKE_JUDGE_REPLY = 'Use ls -la in the folder.';

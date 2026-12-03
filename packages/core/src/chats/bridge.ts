@@ -508,6 +508,7 @@ export class ChatBridge {
       if (url) images.push({ mediaType: imageType(n)!, data: url.slice(url.indexOf(',') + 1) });
     }
 
+    const read: string[] = [];
     const out = await runClaudeAgent({
       command: cfg.command, commandArgs: cfg.commandArgs, cwd: cfg.cwd, model: cfg.model,
       sessionId, resume, prompt, images, appendSystemPrompt: CLAUDE_CHAT_PROMPT,
@@ -517,6 +518,7 @@ export class ChatBridge {
         chats.append(chat.id, msg, t);
       },
       onStep: (line) => chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), line], waiting: msg.content ? undefined : 'working…' }),
+      onToolResult: (t) => read.push(t),
       askApproval: (a) => this.approve(chat, msg, r, { id: a.id, title: a.title, detail: a.detail }, {
         kind: a.tool === 'Bash' ? 'command' : a.tool === 'Write' ? 'write' : /^(Edit|MultiEdit|NotebookEdit)$/.test(a.tool) ? 'edit' : 'other',
         target: String(a.tool === 'Bash' ? a.input.command ?? '' : a.input.file_path ?? a.input.notebook_path ?? JSON.stringify(a.input)),
@@ -528,6 +530,9 @@ export class ChatBridge {
     // Keep the session once Claude has answered in it; a first turn that never started leaves none behind.
     if (out.text || !out.error || resume) chats.setChat(chat.id, { claudeSession: sessionId, claudeSeen: chat.messages.indexOf(msg) + 1 }, true);
     const stopped = out.error === 'stopped' || r.ctrl.signal.aborted;
+    // Claude's details are checked against what its tools returned and the chat; no rewrite, just the warning.
+    const facts = out.error ? [] : unverifiedFacts(msg.content, [...read, ...chatSources(chats.get(chat.id) ?? chat, msg)], [...this.d.ctx('chat').manager.nodes.keys()]);
+    if (facts.length) { chats.append(chat.id, msg, unverifiedNote(facts)); chats.patch(chat.id, msg, { unverified: facts.map((f) => f.text) }); }
     chats.patch(chat.id, msg, {
       waiting: undefined, permission: undefined,
       ...(stopped ? { status: 'stopped' } : out.error ? { status: 'error', error: out.error } : { status: 'done' }),
@@ -591,20 +596,41 @@ export class ChatBridge {
 
   /** A model's turn: the whole chat goes to it as an interactive job. */
   private async modelTurn(chat: Chat, model: string, r: Running): Promise<void> {
-    const { chats } = this.d;
+    const { chats, jobs } = this.d;
     const msg = chats.add(chat.id, { role: 'assistant', content: '', by: model, status: 'streaming', waiting: 'sending…' });
-    const messages: ChatMessage[] = [
+    const base: ChatMessage[] = [
       { role: 'system', content: handedOffPrompt(model) },
       ...toHistory(chat, msg, (n) => chats.imageDataUrl(n)),
     ];
-    try {
-      const job = await this.d.manager.submit({ model, messages, background: false, origin: `chat:${chat.id}`, title: `chat: ${chat.title.slice(0, 50)}` });
-      r.job = job.id;
-      chats.patch(chat.id, msg, { job: job.id }, true);
+    let messages = base;
+    const end = (fields: Partial<ChatMsg>) => chats.patch(chat.id, msg, { waiting: undefined, approve: undefined, ...fields }, true);
+    // Two tries at most: the reply, and (if it has details nothing in the chat backs up) one rewrite.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let jobId: string;
+      try {
+        const job = await this.d.manager.submit({ model, messages, background: false, origin: `chat:${chat.id}`, title: `chat: ${chat.title.slice(0, 50)}` });
+        jobId = job.id;
+      } catch (err) { end({ status: 'error', error: (err as Error).message }); return; }
+      r.job = jobId;
+      chats.patch(chat.id, msg, { job: jobId }, true);
       if (r.ctrl.signal.aborted) { this.stop(chat.id); }
-      await this.follow(chat.id, msg, job.id, r);
-    } catch (err) {
-      chats.patch(chat.id, msg, { status: 'error', error: (err as Error).message, waiting: undefined }, true);
+      const failed = await this.follow(chat.id, msg, jobId, r, false);
+      r.job = undefined;
+      const job = jobs.get(jobId);
+      if (job?.note) chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), job.note] });
+      if (r.ctrl.signal.aborted || job?.status === 'cancelled') { end({ status: 'stopped' }); return; }
+      if (failed || job?.status !== 'done') { end({ status: 'error', error: failed ?? job?.error ?? `job ${job?.status}` }); return; }
+      if (!msg.content && job.text) chats.patch(chat.id, msg, { content: job.text });
+      const facts = unverifiedFacts(msg.content, chatSources(chats.get(chat.id) ?? chat, msg), [...this.d.ctx('chat').manager.nodes.keys()]);
+      if (!facts.length) { end({ status: 'done' }); return; }
+      if (attempt === 0) {
+        messages = [...base, { role: 'assistant', content: msg.content }, { role: 'user', content: groundingNudge(facts, false) }];
+        chats.patch(chat.id, msg, { content: '', steps: [...(msg.steps ?? []), `⚠ rewriting without details nothing backs up: ${facts.map((f) => f.text).join(', ')}`], waiting: 'checking details…' }, true);
+        continue;
+      }
+      chats.append(chat.id, msg, unverifiedNote(facts));
+      end({ status: 'done', unverified: facts.map((f) => f.text) });
+      return;
     }
   }
 
