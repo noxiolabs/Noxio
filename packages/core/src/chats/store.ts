@@ -32,6 +32,8 @@ export interface ChatMsg {
   approve?: string;
   /** On the orchestrator's message: the model it handed the conversation to. */
   handoff?: { to: string; reason?: string };
+  /** On a user message: attached images, as file names in the store's images folder. */
+  images?: string[];
   error?: string;
 }
 
@@ -54,6 +56,15 @@ export type ChatEvent =
   | { type: 'chat'; title: string; responder: string; running: boolean };
 
 const ID = /^[a-z0-9]{6,32}$/;
+/** Image file names the store keeps (the upload endpoint's naming, with an image extension). */
+const IMAGE_NAME = /^[\w .()-]{1,160}\.(png|jpe?g|webp|gif)$/i;
+const IMAGE_TYPES: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+
+/** The MIME type for an image file name, or undefined when it isn't one the chat takes. */
+export function imageType(name: string): string | undefined {
+  if (!IMAGE_NAME.test(name)) return undefined;
+  return IMAGE_TYPES[name.slice(name.lastIndexOf('.') + 1).toLowerCase()];
+}
 export const newChatId = (): string => Date.now().toString(36) + crypto.randomBytes(4).toString('hex');
 
 export class ChatStore extends EventEmitter {
@@ -103,9 +114,37 @@ export class ChatStore extends EventEmitter {
     return chat;
   }
 
+  /** Moves an uploaded image into <dir>/images (kept as long as its chat) and returns its name. */
+  keepImage(src: string): string {
+    const name = path.basename(src);
+    if (!imageType(name)) throw new Error(`'${name}' is not an image the chat takes (png, jpg, webp, gif)`);
+    const dir = path.join(this.dir, 'images');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const dest = path.join(dir, name);
+    try { fs.renameSync(src, dest); } catch { fs.copyFileSync(src, dest); fs.unlinkSync(src); }
+    return name;
+  }
+
+  /** Full path of a kept image, or undefined when the name isn't one. */
+  imagePath(name: string): string | undefined {
+    if (!imageType(name)) return undefined;
+    const p = path.join(this.dir, 'images', name);
+    return fs.existsSync(p) ? p : undefined;
+  }
+
+  /** A kept image as a data: URL for a model, or undefined when it's gone. */
+  imageDataUrl(name: string): string | undefined {
+    const p = this.imagePath(name);
+    if (!p) return undefined;
+    try { return `data:${imageType(name)};base64,${fs.readFileSync(p).toString('base64')}`; } catch { return undefined; }
+  }
+
   delete(id: string): boolean {
     const t = this.pending.get(id);
     if (t) { clearTimeout(t); this.pending.delete(id); }
+    for (const m of this.get(id)?.messages ?? []) {
+      for (const n of m.images ?? []) { const p = this.imagePath(n); if (p) try { fs.unlinkSync(p); } catch { /* gone already */ } }
+    }
     this.cache.delete(id);
     try { fs.unlinkSync(this.file(id)); return true; } catch { return false; }
   }

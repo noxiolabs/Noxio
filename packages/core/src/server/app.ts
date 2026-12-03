@@ -27,7 +27,9 @@
  *   GET  /noxio/chats/:id          the whole chat
  *   PATCH /noxio/chats/:id         { title?, responder? }   (responder: noxio | claude | <node> | model@node)
  *   DELETE /noxio/chats/:id
- *   POST /noxio/chats/:id/messages { content, to? } adds the message; the reply runs on the hub (202)
+ *   POST /noxio/chats/:id/messages { content, to?, images? } adds the message; the reply runs on the hub (202).
+ *        images: paths from POST /v1/uploads (png/jpg/webp/gif, up to 4); they move into the chat
+ *   GET  /noxio/chats/:id/images/:name  an image attached to that chat
  *   POST /noxio/chats/:id/stop
  *   GET  /noxio/chats/:id/events   SSE: the chat, then live changes (msg | delta | chat)
  */
@@ -53,7 +55,7 @@ import { JobManager } from '../jobs/manager';
 import { ActivityMonitor } from '../nodes/activity';
 import { loadPlugins, type PluginHost } from '../plugins/loader';
 import { runAgent } from '../agent/orchestrator';
-import { ChatStore } from '../chats/store';
+import { ChatStore, imageType } from '../chats/store';
 import { ChatBridge } from '../chats/bridge';
 import { AUTO_MODEL, AutoRouter, ROUTER_PROMPT, autoSessionKey, textOf } from './auto';
 import type { AgentToolContext } from '../agent/tools';
@@ -209,7 +211,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   const page = (html: string) => (_req: unknown, res: http.ServerResponse) => {
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-      'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:",
+      'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:",
       'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
     });
     res.end(html);
@@ -552,19 +554,21 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   });
 
   const chats = new ChatStore(path.join(home, 'chats'));
+  // The PC model 'auto' and image messages go to: orchestrator.autoPc, else the first uncensored node's default.
+  const pcTarget = (): string | undefined => {
+    const want = config.orchestrator.autoPc;
+    if (want) { const t = bridge.resolveTarget(want); return typeof t === 'string' ? t : undefined; }
+    const n = config.nodes.find((x) => x.defaultModel && x.allowUncensored !== false) ?? config.nodes.find((x) => x.defaultModel);
+    return n ? `${n.defaultModel}@${n.id}` : undefined;
+  };
   const bridge = new ChatBridge({
     chats, manager, jobs: store, ctx: agentCtx, extraTools: () => plugins.tools,
-    hasClaude: () => !!registry.get('claude'), log,
+    hasClaude: () => !!registry.get('claude'), visionTarget: pcTarget, log,
   });
   const laptopModel = () => config.orchestrator.localJobModel ?? config.orchestrator.model;
   const auto = new AutoRouter({
     laptop: laptopModel,
-    pc: () => {
-      const want = config.orchestrator.autoPc;
-      if (want) { const t = bridge.resolveTarget(want); return typeof t === 'string' ? t : undefined; }
-      const n = config.nodes.find((x) => x.defaultModel && x.allowUncensored !== false) ?? config.nodes.find((x) => x.defaultModel);
-      return n ? `${n.defaultModel}@${n.id}` : undefined;
-    },
+    pc: pcTarget,
     resolve: (name) => bridge.resolveTarget(name),
     classify: async (message, prev) => {
       const r = await registry.resolve(laptopModel());
@@ -610,8 +614,29 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   router.on('POST', '/noxio/chats/:id/messages', async (req, res) => {
     const c = getChat(req);
     const b = await req.body();
-    if (typeof b.content !== 'string') throw new HttpError(400, 'content is required', 'invalid_request');
-    sendJson(res, 202, bridge.send(c.id, b.content, typeof b.to === 'string' ? b.to : undefined));
+    const images: string[] = [];
+    if (b.images !== undefined) {
+      if (!Array.isArray(b.images) || b.images.length > 4) throw new HttpError(400, 'images must be a list of up to 4 upload paths', 'invalid_request');
+      for (const p of b.images) {
+        const abs = typeof p === 'string' ? path.resolve(p) : '';
+        // Only files the upload endpoint saved, so a message can't pull in other files on the hub.
+        if (!abs || path.dirname(abs) !== path.resolve(uploads) || !imageType(path.basename(abs)) || !fs.existsSync(abs)) {
+          throw new HttpError(400, `not an uploaded image: ${String(p)}`, 'invalid_request');
+        }
+        images.push(abs);
+      }
+    }
+    if (typeof b.content !== 'string' && !images.length) throw new HttpError(400, 'content is required', 'invalid_request');
+    sendJson(res, 202, bridge.send(c.id, typeof b.content === 'string' ? b.content : '', typeof b.to === 'string' ? b.to : undefined, images));
+  });
+  router.on('GET', '/noxio/chats/:id/images/:name', (req, res) => {
+    const c = getChat(req);
+    const name = req.params.name;
+    const file = c.messages.some((m) => m.images?.includes(name)) ? chats.imagePath(name) : undefined;
+    if (!file) throw new HttpError(404, `no image '${name}' in this chat`, 'not_found');
+    const data = fs.readFileSync(file);
+    res.writeHead(200, { 'content-type': imageType(name) ?? 'application/octet-stream', 'content-length': data.length, 'cache-control': 'private, max-age=86400' });
+    res.end(data);
   });
   router.on('POST', '/noxio/chats/:id/stop', (req, res) => sendJson(res, 200, { stopped: bridge.stop(getChat(req).id) }));
   router.on('GET', '/noxio/chats/:id/events', (req, res) => {

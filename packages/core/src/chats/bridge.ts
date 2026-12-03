@@ -14,6 +14,11 @@
  * Mentions at the start of a message pick who answers: @noxio, @claude,
  * @<node> (its default model), @laptop, or a full id like @qwen3.5:35b@xwin.
  * Slash commands (/approve, /pc …) always go to the orchestrator's code.
+ *
+ * Images: a user message can carry images (kept by the chat store). The laptop
+ * model can't see them, so a message with images that would go to the
+ * orchestrator goes straight to the vision model (the PC's default) instead.
+ * Models get the most recent images inline; older ones are named, not re-sent.
  */
 
 import type { Chat, ChatMsg, ChatStore } from './store';
@@ -47,8 +52,13 @@ export interface BridgeDeps {
   /** Plugin tools for the orchestrator (downloads, …). */
   extraTools: () => AgentTool[];
   hasClaude: () => boolean;
+  /** The model that answers messages with images when the orchestrator would ('model@node'). */
+  visionTarget?: () => string | undefined;
   log: (m: string) => void;
 }
+
+/** How many of a chat's most recent images go to a model with each turn. */
+export const MAX_SENT_IMAGES = 4;
 
 export class HttpishError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -83,13 +93,16 @@ export class ChatBridge {
     return { error: `unknown target '${name}'. Known: noxio, ${[...nodeIds(ctx), ...(this.d.hasClaude() ? ['claude'] : [])].join(', ')}` };
   }
 
-  /** Adds the user's message and starts the reply in the background. */
-  send(chatId: string, text: string, to?: string): ChatMsg {
+  /**
+   * Adds the user's message and starts the reply in the background.
+   * `images` are uploaded image files; they move into the chat store.
+   */
+  send(chatId: string, text: string, to?: string, images: string[] = []): ChatMsg {
     const chat = this.d.chats.get(chatId);
     if (!chat) throw new HttpishError(404, `no chat '${chatId}'`);
     if (this.running.has(chatId)) throw new HttpishError(409, 'a reply is still running in this chat; stop it first');
     let body = text.trim();
-    if (!body) throw new HttpishError(400, 'empty message');
+    if (!body && !images.length) throw new HttpishError(400, 'empty message');
 
     let responder = chat.responder;
     if (to) {
@@ -103,10 +116,18 @@ export class ChatBridge {
       if (typeof t === 'string') { responder = t; body = body.slice(mention[0].length).trim() || body; }
     }
 
-    const user = this.d.chats.add(chatId, { role: 'user', content: body });
+    if (images.length && responder === 'noxio') {
+      const v = this.d.visionTarget?.();
+      if (v) responder = v;
+    }
+    let kept: string[] | undefined;
+    if (images.length) {
+      try { kept = images.map((p) => this.d.chats.keepImage(p)); } catch (err) { throw new HttpishError(400, (err as Error).message); }
+    }
+    const user = this.d.chats.add(chatId, { role: 'user', content: body, ...(kept ? { images: kept } : {}) });
     const r: Running = { ctrl: new AbortController() };
     this.running.set(chatId, r);
-    this.d.chats.setChat(chatId, { title: chat.title || body.slice(0, 60), responder }, true);
+    this.d.chats.setChat(chatId, { title: chat.title || body.slice(0, 60) || 'image', responder }, true);
     void this.turn(chat, body, r)
       .catch((err) => this.d.log(`chat ${chatId}: ${(err as Error).message}`))
       .finally(() => { this.running.delete(chatId); this.d.chats.setChat(chatId, {}, false); });
@@ -217,7 +238,7 @@ export class ChatBridge {
     const msg = chats.add(chat.id, { role: 'assistant', content: '', by: model, status: 'streaming', waiting: 'sending…' });
     const messages: ChatMessage[] = [
       { role: 'system', content: `You are ${model} in the user's Noxio setup. Earlier assistant replies in this chat may come from other models; answer the user's last message.` },
-      ...toHistory(chat, msg),
+      ...toHistory(chat, msg, (n) => chats.imageDataUrl(n)),
     ];
     try {
       const job = await this.d.manager.submit({ model, messages, background: false, origin: `chat:${chat.id}`, title: `chat: ${chat.title.slice(0, 50)}` });
@@ -262,14 +283,26 @@ export class ChatBridge {
   }
 }
 
-/** The chat as plain messages for a model, up to (not including) `until`. */
-export function toHistory(chat: Chat, until: ChatMsg): ChatMessage[] {
+/**
+ * The chat as messages for a model, up to (not including) `until`.
+ * With `image` (name → data: URL), the last MAX_SENT_IMAGES images go inline;
+ * every image is also named in the text, so a model that can't see it knows it was there.
+ */
+export function toHistory(chat: Chat, until: ChatMsg, image?: (name: string) => string | undefined): ChatMessage[] {
+  const end = chat.messages.indexOf(until);
+  const msgs = end < 0 ? chat.messages : chat.messages.slice(0, end);
+  const sendable = new Set(msgs.flatMap((m) => m.images ?? []).slice(-MAX_SENT_IMAGES));
   const out: ChatMessage[] = [];
-  for (const m of chat.messages) {
-    if (m === until) break;
-    if (m.status === 'error' || !m.content.trim()) continue;
+  for (const m of msgs) {
+    if (m.status === 'error' || (!m.content.trim() && !m.images?.length)) continue;
     if (m.handoff) continue; // the orchestrator's "handing over" note is not part of the conversation
-    out.push({ role: m.role, content: m.content });
+    if (!m.images?.length) { out.push({ role: m.role, content: m.content }); continue; }
+    const urls = image ? m.images.filter((n) => sendable.has(n)).map(image).filter((u): u is string => !!u) : [];
+    const note = `[${m.images.length} image${m.images.length > 1 ? 's' : ''} attached${urls.length < m.images.length ? (urls.length ? `; ${urls.length} shown` : '; not shown here') : ''}]`;
+    const text = m.content.trim() ? `${m.content}\n\n${note}` : note;
+    out.push(urls.length
+      ? { role: m.role, content: [{ type: 'text', text }, ...urls.map((url) => ({ type: 'image_url' as const, image_url: { url } }))] }
+      : { role: m.role, content: text });
   }
   return out;
 }

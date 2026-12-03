@@ -62,6 +62,14 @@ code { background:var(--chip); padding:0 4px; border-radius:4px; }
 pre code { background:none; padding:0; }
 form { display:flex; gap:8px; padding:10px 16px; border-top:1px solid var(--line); background:var(--card); padding-bottom:max(10px, env(safe-area-inset-bottom)); }
 textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-height:42px; }
+#pend { display:flex; gap:10px; flex-wrap:wrap; padding:10px 16px 0; background:var(--card); border-top:1px solid var(--line); }
+#pend[hidden] { display:none; }
+#pend + form { border-top:0; }
+.thumb { position:relative; }
+.thumb img { width:56px; height:56px; object-fit:cover; border-radius:8px; display:block; border:1px solid var(--line); }
+.thumb button { position:absolute; top:-7px; right:-7px; padding:0 6px; border-radius:999px; font-size:12px; line-height:18px; }
+.msg.user .imgs { display:flex; gap:6px; flex-wrap:wrap; margin:2px 0 4px; }
+.msg.user .imgs img { max-width:min(240px, 100%); max-height:240px; border-radius:8px; display:block; cursor:zoom-in; background:var(--chip); min-width:40px; min-height:40px; }
 .empty { margin:auto; color:var(--dim); text-align:center; max-width:440px; }
 #login { margin:auto; padding:16px; max-width:460px; width:100%; }
 #login input { width:100%; padding:9px 12px; margin:8px 0; }
@@ -88,6 +96,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   <button class="primary" id="save">Save</button>
 </div>
 <div id="log"></div>
+<div id="pend" hidden></div>
 <form id="f"><input id="file" type="file" hidden><button type="button" id="att" aria-label="Attach a file" title="Attach a file">📎</button><textarea id="q" rows="1" placeholder="Message  (@claude, @xwin, @noxio to switch)" enterkeyhint="send"></textarea><button class="primary" id="go">Send</button></form>
 <div id="drawer"><div><p><a href="/ui">Status page →</a></p><div id="convs"></div></div></div>
 <script>
@@ -102,6 +111,9 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   var stream = null;        // AbortController of its event stream
   var pendingTo = 'noxio';  // who answers a chat that doesn't exist yet
   var titleBase = document.title;
+  var pend = [];            // images picked for the next message: { path (on the hub), url (preview) }
+  var imgCache = {};        // image name → blob URL (images need the token, so <img> can't load them directly)
+  var imgLoading = {};
 
   function api(path, opts) {
     opts = opts || {};
@@ -164,7 +176,10 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   function unesc(s) { var d = document.createElement('textarea'); d.innerHTML = s; return d.value; }
 
   function msgHtml(x) {
-    if (x.role === 'user') return '<div class="msg user" id="m' + x.id + '">' + esc(x.content) + '</div>';
+    if (x.role === 'user') {
+      var im = (x.images || []).map(function (n) { return '<img alt="attached image" data-img="' + esc(n) + '"' + (imgCache[n] ? ' src="' + imgCache[n] + '"' : '') + '>'; }).join('');
+      return '<div class="msg user" id="m' + x.id + '">' + (im ? '<div class="imgs">' + im + '</div>' : '') + esc(x.content) + '</div>';
+    }
     var h = '<div class="msg assistant" id="m' + x.id + '"><div class="who"><b>' + esc(label(x.by)) + '</b>';
     if (x.status === 'stopped') h += '<span>stopped</span>';
     if (x.content) h += '<button type="button" class="small cp" data-msg="' + x.id + '">Copy</button>';
@@ -191,6 +206,53 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     var stick = nearBottom();
     log.innerHTML = chat.messages.map(msgHtml).join('');
     if (stick) log.scrollTop = log.scrollHeight;
+    loadImgs();
+  }
+  // Fetches attached images with the token and shows them as blob URLs.
+  function loadImgs() {
+    if (!chat) return;
+    var id = chat.id;
+    Array.prototype.forEach.call(document.querySelectorAll('#log img[data-img]:not([src])'), function (el) {
+      var n = el.getAttribute('data-img');
+      if (imgCache[n] || imgLoading[n]) return;
+      imgLoading[n] = true;
+      fetch('/noxio/chats/' + id + '/images/' + encodeURIComponent(n), { headers: { authorization: 'Bearer ' + token } })
+        .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.blob(); })
+        .then(function (b) {
+          imgCache[n] = URL.createObjectURL(b);
+          Array.prototype.forEach.call(document.querySelectorAll('#log img[data-img]'), function (x) { if (x.getAttribute('data-img') === n) x.src = imgCache[n]; });
+        })
+        .catch(function () {})
+        .then(function () { delete imgLoading[n]; });
+    });
+  }
+  function renderPend() {
+    var el = $('pend');
+    el.hidden = !pend.length;
+    el.innerHTML = pend.map(function (p, i) { return '<div class="thumb"><img alt="image to send" src="' + p.url + '"><button type="button" data-unpend="' + i + '" aria-label="Remove image">✕</button></div>'; }).join('');
+  }
+  $('pend').onclick = function (e) {
+    var b = e.target.closest('button[data-unpend]'); if (!b) return;
+    var p = pend.splice(+b.dataset.unpend, 1)[0]; if (p) URL.revokeObjectURL(p.url);
+    renderPend();
+  };
+  // Photos are shrunk in the browser (longest side 1600 px, JPEG) so uploads and model prompts stay small.
+  // GIFs and images the browser can't decode go up as they are.
+  function shrink(f) {
+    return new Promise(function (ok) {
+      if (!/^image\//.test(f.type) || /gif/i.test(f.type)) { ok(null); return; }
+      var u = URL.createObjectURL(f), img = new Image();
+      img.onload = function () {
+        var k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
+        var c = document.createElement('canvas');
+        c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+        var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(u);
+        c.toBlob(function (b) { ok(b ? { blob: b, name: (f.name.replace(/\.[^.]*$/, '') || 'image') + '.jpg' } : null); }, 'image/jpeg', 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(u); ok(null); };
+      img.src = u;
+    });
   }
   function renderMsg(x) {
     var el = document.getElementById('m' + x.id);
@@ -198,6 +260,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     var stick = nearBottom();
     el.outerHTML = msgHtml(x);
     if (stick) $('log').scrollTop = $('log').scrollHeight;
+    loadImgs();
   }
 
   // Live updates for the open chat. Reconnects after drops; each (re)connect starts with a snapshot.
@@ -257,9 +320,9 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     }).catch(function (e) { $('convs').innerHTML = '<p class="err">' + esc(e.message) + '</p>'; });
   }
 
-  function send(text) {
+  function send(text, images) {
     var go = chat ? Promise.resolve(chat.id) : api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: pendingTo }) }).then(function (c) { open(c.id); return c.id; });
-    return go.then(function (id) { return api('/noxio/chats/' + id + '/messages', { method: 'POST', body: JSON.stringify({ content: text }) }); })
+    return go.then(function (id) { return api('/noxio/chats/' + id + '/messages', { method: 'POST', body: JSON.stringify({ content: text, images: images && images.length ? images : undefined }) }); })
       .catch(function (e) { alert(e.message); });
   }
 
@@ -268,8 +331,10 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   $('f').onsubmit = function (e) {
     e.preventDefault();
     if (chat && chat.running) { api('/noxio/chats/' + chat.id + '/stop', { method: 'POST' }).catch(function () {}); return; }
-    var t = $('q').value.trim(); if (!t) return;
-    $('q').value = ''; $('q').style.height = ''; send(t);
+    var t = $('q').value.trim(); if (!t && !pend.length) return;
+    var imgs = pend.map(function (p) { imgCache[p.path.split(/[\\/]/).pop()] = p.url; return p.path; });
+    pend = []; renderPend();
+    $('q').value = ''; $('q').style.height = ''; send(t, imgs);
   };
   $('q').onkeydown = function (e) { if (e.key === 'Enter' && !e.shiftKey && !('ontouchstart' in window)) { e.preventDefault(); $('f').requestSubmit(); } };
   $('q').oninput = function () { var q = $('q'); q.style.height = ''; q.style.height = q.scrollHeight + 'px'; };
@@ -277,10 +342,19 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   $('file').onchange = function () {
     var f = $('file').files[0]; $('file').value = '';
     if (!f) return;
+    var isImg = /^image\/(png|jpe?g|webp|gif|hei[cf])/i.test(f.type);
+    if (isImg && pend.length >= 4) { alert('Up to 4 images per message.'); return; }
     var q = $('q'), was = $('att').textContent; $('att').textContent = '…'; $('att').disabled = true;
-    fetch('/v1/uploads?name=' + encodeURIComponent(f.name), { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/octet-stream' }, body: f })
+    var small = null;
+    (isImg ? shrink(f) : Promise.resolve(null))
+      .then(function (s) {
+        small = s || (isImg && /^image\/(png|jpe?g|webp|gif)$/i.test(f.type) ? { blob: f, name: f.name } : null);
+        var up = small || { blob: f, name: f.name };
+        return fetch('/v1/uploads?name=' + encodeURIComponent(up.name), { method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/octet-stream' }, body: up.blob });
+      })
       .then(function (r) { if (r.status === 401) { showLogin(); throw new Error('the token was refused'); } return r.json().then(function (b) { if (!r.ok) throw new Error((b && b.error && b.error.message) || 'HTTP ' + r.status); return b; }); })
       .then(function (b) {
+        if (small) { pend.push({ path: b.path, url: URL.createObjectURL(small.blob) }); renderPend(); q.focus(); return; }
         var lead = q.value.trim() ? q.value.trim() + ' ' : (/\.torrent$/i.test(f.name) ? 'Download this: ' : '');
         q.value = lead + '(attached file: ' + b.path + ')'; q.oninput(); q.focus();
       })
@@ -288,6 +362,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
       .then(function () { $('att').textContent = was; $('att').disabled = false; });
   };
   $('log').onclick = function (e) {
+    if (e.target.tagName === 'IMG' && e.target.src) { window.open(e.target.src, '_blank', 'noopener'); return; }
     var b = e.target.closest('button'); if (!b) return;
     if (b.dataset.approve) { b.disabled = true; api('/noxio/jobs/' + b.dataset.approve + '/approve', { method: 'POST' }).catch(function (err) { alert(err.message); b.disabled = false; }); return; }
     var text = null;
