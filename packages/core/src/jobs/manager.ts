@@ -57,11 +57,20 @@ interface SlotState {
   /** After a failed power action, don't retry before this. */
   backoffUntil: number;
   lastError?: string;
+  /** Failed power actions in a row (reset when one works or jobs get dispatched). */
+  failures?: number;
   /** When the slot's machine was first seen idle enough to shut down (idleOff). */
   idleSince?: number;
 }
 
 const LOCAL = 'local';
+
+/**
+ * Failed starts/switches in a row before the jobs waiting on them fail with the error.
+ * Interactive requests (OpenCode, the chat page) have someone waiting, so they fail
+ * after the first; background jobs get a few tries (2 min apart).
+ */
+export const POWER_TRIES = { interactive: 1, background: 3 };
 
 export class JobManager {
   readonly nodes = new Map<string, NodeClient>();
@@ -578,6 +587,7 @@ export class JobManager {
     const ids = new Set(this.slotNodes(slot.cfg.id).map((n) => n.id));
     const jobs = open.filter((j) => ids.has(j.node));
     if (!jobs.length && slot.batch) slot.batch = null;
+    if (!jobs.length) slot.failures = 0;
     if (!jobs.length) return this.idleOffCheck(slot, now);
     slot.idleSince = undefined;
 
@@ -610,6 +620,8 @@ export class JobManager {
     if (action.type === 'idle') return;
     if (action.type === 'dispatch') {
       slot.batch = action.batch;
+      slot.lastError = undefined;
+      slot.failures = 0;
       for (const id of action.jobIds) void this.dispatchRemote(this.store.get(id)!, client!);
       return;
     }
@@ -629,7 +641,11 @@ export class JobManager {
       return;
     }
     // power-on / switch
-    if (!pc || now < slot.backoffUntil) return;
+    if (!pc) return;
+    if (now < slot.backoffUntil) {
+      for (const j of jobs.filter((x) => x.status !== 'running')) this.setReason(j, `${slot.lastError ?? 'power action failed'}; retrying at ${new Date(slot.backoffUntil).toLocaleTimeString()}`);
+      return;
+    }
     const verb = action.type === 'power-on' ? 'starting the PC in' : 'switching the PC to';
     for (const j of jobs.filter((x) => x.status !== 'running')) this.setReason(j, `${verb} ${action.system}`);
     slot.transitioning = true;
@@ -640,12 +656,22 @@ export class JobManager {
         slot.batch = { system: action.system, startedAt: action.batchStart };
         slot.power = action.system;
         slot.lastError = undefined;
+        slot.failures = 0;
         this.nodePollAt.delete(action.system);
       })
       .catch((err) => {
         slot.lastError = `couldn't ${action.type === 'power-on' ? 'start' : 'switch'} the PC: ${(err as Error).message}`;
         slot.backoffUntil = Date.now() + 120_000;
+        slot.failures = (slot.failures ?? 0) + 1;
         this.log(`slot ${slot.cfg.id}: ${slot.lastError}`);
+        // Don't leave people waiting on a switch that keeps failing (it may need a hand at the PC).
+        for (const j of jobs) {
+          const cur = this.store.get(j.id);
+          if (!cur || cur.node !== action.system || !['queued', 'waiting', 'needs-approval'].includes(cur.status)) continue;
+          if (slot.failures >= (cur.background ? POWER_TRIES.background : POWER_TRIES.interactive)) {
+            this.fail(cur.id, `${slot.lastError} (tried ${slot.failures}×)`);
+          }
+        }
       })
       .finally(() => {
         slot.transitioning = false;
