@@ -203,6 +203,8 @@ export class ChatBridge {
    */
   resolveTarget(name: string, model?: string): string | { error: string } {
     const ctx = this.d.ctx('chat');
+    // Small models fill `model` with a machine name (hand_off {to:'laptop', model:'laptop'}): treat that as "its default".
+    if (model && (model === name || model === 'noxio' || model === 'claude' || nodeIds(ctx).includes(model))) model = undefined;
     if (name === 'noxio') return 'noxio';
     if (name === 'claude') return this.d.hasClaude() ? 'claude' : { error: 'Claude is not set up on this hub' };
     if (name === 'laptop') return model || ctx.config.orchestrator.localJobModel || ctx.config.orchestrator.model;
@@ -570,7 +572,11 @@ export class ChatBridge {
         return { ok: true, handed_to: t, instruction: 'Stop now; do not write anything else.' };
       },
     };
-    const history: ChatMessage[] = [{ role: 'system', content: BRIDGE_RULES }, ...toHistory(chat, msg)];
+    const toolNodes = [...ctx.manager.nodes.keys()].filter((n) => ctx.manager.nodeConfig(n)?.tools);
+    const rules = BRIDGE_RULES + (toolNodes.length
+      ? `\n- Looking at or changing files, folders or drives on the PC (e.g. the LAB drive): hand off to ${toolNodes.map((n) => `'${n}'`).join(' or ')}, the only models that can run commands there. A hand-off to 'laptop' can only talk, it can't check anything.`
+      : '');
+    const history: ChatMessage[] = [{ role: 'system', content: rules }, ...toHistory(chat, msg)];
     try {
       await runAgent(history, ctx, {
         signal: r.ctrl.signal,
