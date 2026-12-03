@@ -28,6 +28,7 @@
 import { randomUUID } from 'crypto';
 import { imageType, type Chat, type ChatMsg, type ChatStore } from './store';
 import { runClaudeAgent, type AgentImage } from './claude-agent';
+import { unverifiedFacts, groundingNudge, unverifiedNote } from './grounding';
 import { webTools } from '../agent/web-tools';
 import { toToolDefs } from '../agent/tools';
 import { needsOk, systemToolDefs } from '../tools/system-tools';
@@ -136,6 +137,7 @@ export function toolChatPrompt(model: string, node: string, info?: Record<string
     'Use the tools to actually do what the user asks, then report what you did and what came out.',
     'list_dir, read_file, web_search, read_page and browser open/scroll/back/screenshot run straight away; run_command, write_file, edit_file and browser click/type wait for the user to tap Approve. So look around with list_dir and read_file, and use run_command only when you need a real command (sizes of whole folders, running programs, installs). If the user denies something, do not retry it; ask what they want instead.',
     'Only the Noxio assistant can switch the PC between systems, turn it on or off, or start downloads: for those, tell the user to send a new message starting with @noxio.',
+    "Specific details (email addresses, phone numbers, links, social handles, prices, names of people) must come from something you read for this message, from the user, or from earlier in this chat. If you have not read them, say you haven't checked and offer to look (for example read the site's Contact page); never fill them in from memory or by guessing.",
   ].join('\n');
 }
 
@@ -375,6 +377,9 @@ export class ChatBridge {
     const end = (fields: Partial<ChatMsg>) => chats.patch(chat.id, msg, { waiting: undefined, permission: undefined, ...fields }, true);
     // Actions the user denied in this turn: the same call again is denied without asking twice.
     const denied = new Set<string>();
+    // What the tools returned this turn: the sources the final reply's details are checked against.
+    const read: string[] = [];
+    let nudged = false;
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
@@ -397,6 +402,19 @@ export class ChatBridge {
       const calls = reply?.tool_calls ?? [];
       if (!calls.length) {
         if (!msg.content && job.text) chats.patch(chat.id, msg, { content: job.text });
+        const facts = unverifiedFacts(msg.content, [...read, ...chatSources(chats.get(chat.id) ?? chat, msg)], [...ctx.manager.nodes.keys()]);
+        if (facts.length && !nudged && round < MAX_TOOL_ROUNDS - 1) {
+          // One chance to check or drop details it never read; the draft is replaced by the new reply.
+          nudged = true;
+          messages.push({ role: 'assistant', content: reply?.content || job.text || msg.content });
+          messages.push({ role: 'user', content: groundingNudge(facts) });
+          chats.patch(chat.id, msg, { content: '', steps: [...(msg.steps ?? []), `⚠ checking details it hadn't read: ${facts.map((f) => f.text).join(', ')}`], waiting: 'checking details…' }, true);
+          continue;
+        }
+        if (facts.length) {
+          chats.append(chat.id, msg, unverifiedNote(facts));
+          chats.patch(chat.id, msg, { unverified: facts.map((f) => f.text) });
+        }
         end({ status: 'done' });
         return;
       }
@@ -454,6 +472,8 @@ export class ChatBridge {
           if (saved) chats.patch(chat.id, msg, { images: [...(msg.images ?? []), saved] }, true);
         }
         const text = JSON.stringify(result);
+        // Only what the tools returned counts as read: a URL the model itself chose (maybe guessed) is not evidence.
+        read.push(text);
         messages.push({ role: 'tool', tool_call_id: call.id, name, content: text.length > 30_000 ? `${text.slice(0, 30_000)}…(cut)` : text });
         if (shot) messages.push({ role: 'user', content: [{ type: 'text', text: '(the browser screenshot you asked for)' }, { type: 'image_url', image_url: { url: shot } }] });
       }
@@ -623,6 +643,18 @@ export class ChatBridge {
     chats.patch(chatId, msg, end, true);
     return failed;
   }
+}
+
+/**
+ * What a reply's details may come from besides this turn's tools: the user's messages and
+ * earlier replies (minus the details those were already flagged for).
+ */
+function chatSources(chat: Chat, msg: ChatMsg): string[] {
+  return chat.messages.filter((m) => m.id !== msg.id).map((m) => {
+    let t = m.content;
+    for (const u of m.unverified ?? []) t = t.split(u).join(' ');
+    return t;
+  });
 }
 
 /**

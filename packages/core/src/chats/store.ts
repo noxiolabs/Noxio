@@ -36,6 +36,8 @@ export interface ChatMsg {
   permission?: { id: string; title: string; detail: string; reason?: string };
   /** On a user message: attached images, as file names in the store's images folder. */
   images?: string[];
+  /** On a reply: details it gave that weren't in anything read for it (chats/grounding.ts). */
+  unverified?: string[];
   error?: string;
 }
 
