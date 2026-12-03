@@ -1,20 +1,66 @@
 /**
  * @file activity.ts
  * @description What a node reports about its machine so the hub can decide
- * whether it's safe to take the machine over: GPU use (sampled, so a busy
- * moment isn't missed) and how long since the user last touched keyboard or
- * mouse. Works from a background service too (the PC often boots into a
+ * whether it's safe to take the machine over: GPU use, network traffic and CPU
+ * load (sampled and averaged over the last minute, so a busy moment isn't
+ * missed and a download or copy counts as work) and how long since the user
+ * last touched keyboard or mouse. Works from a background service too (the PC often boots into a
  * system unattended): nobody logged in counts as idle. `null` means "can't
  * tell"; the hub then asks instead of guessing.
  */
 
 import { execFile } from 'child_process';
+import fs from 'fs';
+import os from 'os';
 
 export interface GpuSample { util: number; memUsedMB: number; memTotalMB: number }
 export interface Activity {
   gpu: { util: number; utilAvg: number; memUsedMB: number; memTotalMB: number } | null;
+  /** Network traffic in KB/s, averaged over the last minute (downloads, copies, sync). */
+  net?: { rxKBps: number; txKBps: number } | null;
+  /** CPU use in %, last sample and the last minute's average. */
+  cpu?: { util: number; utilAvg: number } | null;
   userIdleSeconds: number | null;
   sampledAt: number;
+}
+
+/** Total bytes received and sent on all network interfaces except loopback, or null. */
+export async function netBytes(): Promise<{ rx: number; tx: number } | null> {
+  if (process.platform === 'linux') {
+    try { return parseProcNetDev(fs.readFileSync('/proc/net/dev', 'utf8')); } catch { return null; }
+  }
+  if (process.platform === 'win32') {
+    const out = await run('netstat', ['-e'], 8000);
+    return out ? parseNetstatE(out) : null;
+  }
+  return null;
+}
+
+/** /proc/net/dev → summed rx/tx bytes, loopback left out. */
+export function parseProcNetDev(text: string): { rx: number; tx: number } | null {
+  let rx = 0, tx = 0, seen = false;
+  for (const line of text.split('\n')) {
+    const m = line.match(/^\s*([^:\s]+):\s*(\d+)(?:\s+\d+){7}\s+(\d+)/);
+    if (!m || m[1] === 'lo') continue;
+    rx += Number(m[2]); tx += Number(m[3]); seen = true;
+  }
+  return seen ? { rx, tx } : null;
+}
+
+/** Windows `netstat -e` → the "Bytes" row (received, sent). */
+export function parseNetstatE(text: string): { rx: number; tx: number } | null {
+  const m = text.match(/^\s*Bytes\s+(\d+)\s+(\d+)\s*$/im);
+  return m ? { rx: Number(m[1]), tx: Number(m[2]) } : null;
+}
+
+function cpuTimes(): { idle: number; total: number } {
+  let idle = 0, total = 0;
+  for (const c of os.cpus()) {
+    const t = c.times;
+    idle += t.idle;
+    total += t.user + t.nice + t.sys + t.idle + t.irq;
+  }
+  return { idle, total };
 }
 
 interface RunResult { code: number; stdout: string; stderr: string }
@@ -169,9 +215,13 @@ async function userIdleSeconds(): Promise<number | null> {
   return null;
 }
 
-/** Samples every `everyMs` and keeps the last minute of GPU readings. */
+/** Samples every `everyMs` and keeps the last minute of GPU, network and CPU readings. */
 export class ActivityMonitor {
   private samples: GpuSample[] = [];
+  private net: { rx: number; tx: number }[] = [];
+  private cpu: number[] = [];
+  private lastNet?: { rx: number; tx: number; at: number };
+  private lastCpu?: { idle: number; total: number };
   private idle: number | null = null;
   private at = 0;
   private timer?: NodeJS.Timeout;
@@ -181,10 +231,25 @@ export class ActivityMonitor {
   start(): void {
     if (this.timer) return;
     const tick = async () => {
-      const [g, idle] = await Promise.all([sampleGpu(), userIdleSeconds()]);
+      const [g, idle, nb] = await Promise.all([sampleGpu(), userIdleSeconds(), netBytes()]);
+      const now = Date.now();
       if (g) this.samples = [...this.samples.slice(-5), g];
+      if (nb) {
+        const p = this.lastNet;
+        // Counters can reset (adapter replugged): skip that sample.
+        if (p && nb.rx >= p.rx && nb.tx >= p.tx && now > p.at) {
+          const secs = (now - p.at) / 1000;
+          this.net = [...this.net.slice(-5), { rx: (nb.rx - p.rx) / 1024 / secs, tx: (nb.tx - p.tx) / 1024 / secs }];
+        }
+        this.lastNet = { ...nb, at: now };
+      }
+      const ct = cpuTimes();
+      if (this.lastCpu && ct.total > this.lastCpu.total) {
+        this.cpu = [...this.cpu.slice(-5), 100 * (1 - (ct.idle - this.lastCpu.idle) / (ct.total - this.lastCpu.total))];
+      }
+      this.lastCpu = ct;
       this.idle = idle;
-      this.at = Date.now();
+      this.at = now;
     };
     void tick();
     this.timer = setInterval(() => void tick(), this.everyMs);
@@ -199,8 +264,11 @@ export class ActivityMonitor {
   current(): Activity {
     const last = this.samples[this.samples.length - 1];
     const avg = this.samples.length ? this.samples.reduce((s, x) => s + x.util, 0) / this.samples.length : 0;
+    const mean = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
     return {
       gpu: last ? { util: last.util, utilAvg: Math.round(avg), memUsedMB: last.memUsedMB, memTotalMB: last.memTotalMB } : null,
+      net: this.net.length ? { rxKBps: Math.round(mean(this.net.map((x) => x.rx))), txKBps: Math.round(mean(this.net.map((x) => x.tx))) } : null,
+      cpu: this.cpu.length ? { util: Math.round(this.cpu[this.cpu.length - 1]), utilAvg: Math.round(mean(this.cpu)) } : null,
       userIdleSeconds: this.idle,
       sampledAt: this.at,
     };

@@ -49,11 +49,20 @@ describe('slot idleOff', () => {
       { jobs: { running: 0, queued: 2 } },
       { keepAwake: true },
       { activity: { gpu: { util: 90, utilAvg: 80, memUsedMB: 1, memTotalMB: 2 }, userIdleSeconds: 99999 } },
+      // A download or copy that isn't a Noxio job (Ollama pull, torrent, scp to LAB), or a busy CPU.
+      { activity: { gpu: null, net: { rxKBps: 12000, txKBps: 40 }, userIdleSeconds: 99999 } },
+      { activity: { gpu: null, cpu: { util: 95, utilAvg: 90 }, userIdleSeconds: 99999 } },
     ]) {
       const { pc, check } = setup(() => idleStatus(over));
       await check(0); await check(60 * 60_000);
       expect(pc.offs, JSON.stringify(over)).toBe(0);
     }
+  });
+
+  it('still shuts down with only background chatter on the network', async () => {
+    const { pc, check } = setup(() => idleStatus({ activity: { gpu: null, net: { rxKBps: 3, txKBps: 2 }, cpu: { util: 4, utilAvg: 3 }, userIdleSeconds: 99999 } }));
+    await check(0); await check(20 * 60_000);
+    expect(pc.offs).toBe(1);
   });
 
   it('starts the clock again after any activity', async () => {

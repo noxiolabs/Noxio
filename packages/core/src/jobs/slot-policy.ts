@@ -40,6 +40,22 @@ export interface ActiveNodeView {
   capacity: number;
   gpuUtilAvg: number | null;
   userIdleSeconds: number | null;
+  /** Network KB/s (received + sent) and CPU %, last-minute averages; null/absent when the node doesn't report them. */
+  netKBps?: number | null;
+  cpuUtilAvg?: number | null;
+}
+
+/**
+ * What the machine is busy with besides Noxio jobs and the user's hands: the
+ * GPU, network traffic (a download, copy or sync) or the CPU. Empty = quiet.
+ * Shared by switching, direct power actions and idle shutdown.
+ */
+export function busyWith(cfg: SlotConfig, a: { gpuUtilAvg?: number | null; netKBps?: number | null; cpuUtilAvg?: number | null }, where: string): string[] {
+  const out: string[] = [];
+  if (a.gpuUtilAvg != null && a.gpuUtilAvg >= (cfg.gpuBusyPercent ?? 20)) out.push(`the GPU on ${where} is busy (${a.gpuUtilAvg}%) with something you started`);
+  if (a.netKBps != null && a.netKBps >= (cfg.netBusyKBps ?? 500)) out.push(`${where} is moving data (${a.netKBps >= 1024 ? `${(a.netKBps / 1024).toFixed(1)} MB/s` : `${a.netKBps} KB/s`}: a download, copy or sync)`);
+  if (a.cpuUtilAvg != null && a.cpuUtilAvg >= (cfg.cpuBusyPercent ?? 60)) out.push(`the CPU on ${where} is busy (${a.cpuUtilAvg}%)`);
+  return out;
 }
 
 export interface SlotInput {
@@ -125,11 +141,7 @@ export function decideSlot(input: SlotInput): SlotAction {
     return { type: 'wait', reasons, approvals, batch };
   }
 
-  const blockers: string[] = [];
-  const gpuLimit = cfg.gpuBusyPercent ?? 20;
-  if (active?.reachable && active.gpuUtilAvg !== null && active.gpuUtilAvg >= gpuLimit) {
-    blockers.push(`the GPU on ${current} is busy (${active.gpuUtilAvg}%) with something you started`);
-  }
+  const blockers: string[] = active?.reachable ? busyWith(cfg, active, current) : [];
   const idleNeeded = cfg.userIdleSeconds ?? 600;
   const idle = active?.reachable ? active.userIdleSeconds : null;
   let unknown = false;

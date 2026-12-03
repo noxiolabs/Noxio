@@ -14,7 +14,13 @@ export interface NodeStatus {
   nodeId: string;
   version: string;
   jobs: { running: number; queued: number };
-  activity: { gpu: { util: number; utilAvg: number; memUsedMB: number; memTotalMB: number } | null; userIdleSeconds: number | null };
+  activity: {
+    gpu: { util: number; utilAvg: number; memUsedMB: number; memTotalMB: number } | null;
+    /** Older nodes don't send these. */
+    net?: { rxKBps: number; txKBps: number } | null;
+    cpu?: { util: number; utilAvg: number } | null;
+    userIdleSeconds: number | null;
+  };
   allowUncensored: boolean;
   /** The node is holding its machine awake (a job or download is running). */
   keepAwake?: boolean;

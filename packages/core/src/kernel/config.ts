@@ -46,6 +46,10 @@ export interface SlotConfig {
   unknownActivity?: 'ask' | 'idle';
   /** GPU use (%) with no Noxio job running that counts as "busy with your own work". Default 20. */
   gpuBusyPercent?: number;
+  /** Network traffic (KB/s, received + sent, last-minute average) that counts as busy: a download, copy or sync. Default 500. */
+  netBusyKBps?: number;
+  /** CPU use (%, last-minute average) that counts as busy. Default 60. */
+  cpuBusyPercent?: number;
   /**
    * Shut the machine down after it has sat idle this long on one of `systems`
    * (no Noxio jobs, nothing held awake, nobody using it, GPU quiet). For

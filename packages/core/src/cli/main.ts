@@ -91,7 +91,7 @@ async function main(): Promise<void> {
         for (const sl of s.hub.slots) console.log(`  ${bold(sl.id)}: ${sl.transitioning ? `changing (was ${sl.power})` : sl.power}${sl.lastError ? `  [${sl.lastError}]` : ''}`);
         for (const n of s.hub.nodes) {
           const a = n.status?.activity;
-          console.log(`    ${n.id.padEnd(9)} ${n.reachable ? 'up  ' : dim('down')} ${n.reachable ? `jobs ${n.status.jobs.running}/${n.status.jobs.queued}  gpu ${a?.gpu?.utilAvg ?? '?'}%  idle ${a?.userIdleSeconds ?? '?'}s` : ''}${n.allowUncensored ? '  uncensored ok' : ''}`);
+          console.log(`    ${n.id.padEnd(9)} ${n.reachable ? 'up  ' : dim('down')} ${n.reachable ? `jobs ${n.status.jobs.running}/${n.status.jobs.queued}  gpu ${a?.gpu?.utilAvg ?? '?'}%${a?.net ? `  net ${Math.round((a.net.rxKBps + a.net.txKBps) / 1024 * 10) / 10} MB/s` : ''}${a?.cpu ? `  cpu ${a.cpu.utilAvg}%` : ''}  idle ${a?.userIdleSeconds ?? '?'}s` : ''}${n.allowUncensored ? '  uncensored ok' : ''}`);
         }
         const j = s.hub.jobs;
         console.log(`  jobs: ${j.running} running, ${j.queued} queued, ${j.waiting} waiting, ${j.needsApproval} need your OK`);

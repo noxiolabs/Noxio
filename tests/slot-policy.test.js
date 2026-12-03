@@ -6,7 +6,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { decideSlot } from '../packages/core/dist/jobs/slot-policy';
+import { decideSlot, busyWith } from '../packages/core/dist/jobs/slot-policy';
+import { parseProcNetDev, parseNetstatE } from '../packages/core/dist/nodes/activity';
 
 const cfg = { id: 'pc', power: 'sim', userIdleSeconds: 600 };
 const job = (id, node, createdAt, extra = {}) => ({ id, node, createdAt, status: 'queued', priority: 'normal', ...extra });
@@ -131,3 +132,37 @@ describe('decideSlot', () => {
     expect(a).toMatchObject({ type: 'dispatch', jobIds: ['a', 'b'] });
   });
 });
+
+describe('busy besides Noxio jobs', () => {
+  it('does not switch away while the machine is downloading or the CPU is busy', () => {
+    for (const load of [{ netKBps: 8000 }, { cpuUtilAvg: 85 }]) {
+      const a = decideSlot(base({ jobs: [job('b', 'xwin', 20)], active: idleNode('xubuntu', load) }));
+      expect(a.type, JSON.stringify(load)).toBe('wait');
+      expect(Object.values(a.reasons).join(' ')).toMatch(/moving data|CPU/);
+    }
+    expect(decideSlot(base({ jobs: [job('b', 'xwin', 20)], active: idleNode('xubuntu', { netKBps: 20, cpuUtilAvg: 5 }) })).type).toBe('switch');
+  });
+
+  it('names what is busy, with configurable limits', () => {
+    expect(busyWith(cfg, { gpuUtilAvg: 5, netKBps: 2048, cpuUtilAvg: 10 }, 'xwin')).toEqual(['xwin is moving data (2.0 MB/s: a download, copy or sync)']);
+    expect(busyWith({ ...cfg, netBusyKBps: 5000 }, { netKBps: 2048 }, 'xwin')).toEqual([]);
+    expect(busyWith(cfg, { gpuUtilAvg: null, netKBps: null, cpuUtilAvg: null }, 'xwin')).toEqual([]);
+  });
+});
+
+describe('network counters', () => {
+  it('reads /proc/net/dev without loopback', () => {
+    const t = `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 9999999     100    0    0    0     0          0         0  9999999     100    0    0    0     0       0          0
+enp14s0: 1000      10    0    0    0     0          0         0     500      5    0    0    0     0       0          0
+  wlp15s0: 2000      20    0    0    0     0          0         0     700      7    0    0    0     0       0          0
+`;
+    expect(parseProcNetDev(t)).toEqual({ rx: 3000, tx: 1200 });
+  });
+  it('reads Windows netstat -e', () => {
+    const t = `Interface Statistics\r\n\r\n                           Received            Sent\r\n\r\nBytes                    1234567890      987654321\r\nUnicast packets             1000            2000\r\n`;
+    expect(parseNetstatE(t)).toEqual({ rx: 1234567890, tx: 987654321 });
+  });
+});
+

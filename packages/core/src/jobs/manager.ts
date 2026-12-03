@@ -23,9 +23,15 @@ import { ProviderError, looksUncensored, type ChatRequest, type ChatCompletion }
 import { FINISHED, JobStore, type Job, type NewJob } from './store';
 import { NodeClient, NodeUnreachable, type NodeStatus } from '../nodes/client';
 import type { PowerController } from '../nodes/power';
-import { decideSlot, type ActiveNodeView, type SlotJob } from './slot-policy';
+import { busyWith, decideSlot, type ActiveNodeView, type SlotJob } from './slot-policy';
 import { hintPrompt, runTask, taskReport, type TaskSpec } from '../tasks/runner';
 import path from 'path';
+
+/** Network (KB/s, in + out) and CPU load from a node's status, for busyWith. */
+function activityLoad(st: NodeStatus | undefined | null): { netKBps: number | null; cpuUtilAvg: number | null } {
+  const n = st?.activity.net;
+  return { netKBps: n ? n.rxKBps + n.txKBps : null, cpuUtilAvg: st?.activity.cpu?.utilAvg ?? null };
+}
 
 export interface SubmitInput {
   model: string;
@@ -588,6 +594,7 @@ export class JobManager {
         capacity: client.cfg.maxConcurrent ?? 1,
         gpuUtilAvg: st?.activity.gpu?.utilAvg ?? null,
         userIdleSeconds: st ? st.activity.userIdleSeconds : null,
+        ...activityLoad(st),
       };
     }
 
@@ -663,7 +670,7 @@ export class JobManager {
     const idle = st?.activity.userIdleSeconds;
     const busy = !st || st.jobs.running > 0 || st.jobs.queued > 0 || st.keepAwake === true
       || idle === null || idle === undefined || idle < (slot.cfg.userIdleSeconds ?? 600)
-      || (st.activity.gpu?.utilAvg ?? 0) >= (slot.cfg.gpuBusyPercent ?? 20);
+      || busyWith(slot.cfg, { gpuUtilAvg: st.activity.gpu?.utilAvg ?? null, ...activityLoad(st) }, slot.power).length > 0;
     if (busy) { slot.idleSince = undefined; return; }
     slot.idleSince ??= now;
     if (now - slot.idleSince < rule.minutes * 60_000) return;
@@ -706,8 +713,8 @@ export class JobManager {
       const need = slot.cfg.userIdleSeconds ?? 600;
       if (idle === null) return { ok: false, needsApproval: true, state: slot.power, message: `can't tell if you're using the PC (${slot.power}); ask the user first` };
       if (idle < need) return { ok: false, needsApproval: true, state: slot.power, message: `you're using the PC (${slot.power}, active ${Math.round(idle / 60)} min ago); ask the user first` };
-      const gpu = st?.activity.gpu?.utilAvg ?? 0;
-      if (gpu >= (slot.cfg.gpuBusyPercent ?? 20)) return { ok: false, needsApproval: true, state: slot.power, message: `the GPU on ${slot.power} is busy (${gpu}%); ask the user first` };
+      const busy = busyWith(slot.cfg, { gpuUtilAvg: st?.activity.gpu?.utilAvg ?? null, ...activityLoad(st) }, slot.power);
+      if (busy.length) return { ok: false, needsApproval: true, state: slot.power, message: `${busy.join('; ')}; ask the user first` };
     }
     if (action === 'off') {
       if (!pc.powerOff) return { ok: false, state: slot.power, message: 'this power controller cannot power off' };
