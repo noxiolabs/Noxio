@@ -30,6 +30,7 @@
  *   POST /noxio/chats/:id/messages { content, to?, images? } adds the message; the reply runs on the hub (202).
  *        images: paths from POST /v1/uploads (png/jpg/webp/gif, up to 4); they move into the chat
  *   GET  /noxio/chats/:id/images/:name  an image attached to that chat
+ *   POST /noxio/chats/:id/permission { id, allow }  answers Claude's request to edit a file or run a command
  *   POST /noxio/chats/:id/stop
  *   GET  /noxio/chats/:id/events   SSE: the chat, then live changes (msg | delta | chat)
  */
@@ -37,6 +38,8 @@
 import http from 'http';
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
+import { runSystemTool, systemInfo, systemToolDefs } from '../tools/system-tools';
 import { UI_HTML } from './ui';
 import { CHAT_HTML } from './chat-page';
 import { KeepAwake } from '../nodes/keep-awake';
@@ -564,6 +567,16 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   const bridge = new ChatBridge({
     chats, manager, jobs: store, ctx: agentCtx, extraTools: () => plugins.tools,
     hasClaude: () => !!registry.get('claude'), visionTarget: pcTarget, log,
+    claudeAgent: () => {
+      const c = config.claude;
+      if (!c.enabled || !c.agentDir || !registry.get('claude')) return undefined;
+      return {
+        command: c.command, commandArgs: c.commandArgs, model: c.defaultModel,
+        cwd: c.agentDir.replace(/^~(?=$|\/)/, os.homedir()),
+        timeoutMs: (c.agentTimeoutMinutes ?? 60) * 60_000,
+        approvalTimeoutMs: (c.approvalWaitMinutes ?? 30) * 60_000,
+      };
+    },
   });
   const laptopModel = () => config.orchestrator.localJobModel ?? config.orchestrator.model;
   const auto = new AutoRouter({
@@ -637,6 +650,29 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
     const data = fs.readFileSync(file);
     res.writeHead(200, { 'content-type': imageType(name) ?? 'application/octet-stream', 'content-length': data.length, 'cache-control': 'private, max-age=86400' });
     res.end(data);
+  });
+  // System tools for chat models on this machine (a PC node). The hub asks the user before
+  // commands and edits; this only executes, as this service's user.
+  const toolsCfg = () => (config.tools?.enabled ? { workDir: config.tools.workDir || home } : undefined);
+  router.on('GET', '/noxio/tools', (_req, res) => {
+    const t = toolsCfg();
+    if (!t) throw new HttpError(404, 'tools are not enabled on this node (tools.enabled)', 'not_found');
+    sendJson(res, 200, { info: systemInfo(t), tools: systemToolDefs(t) });
+  });
+  router.on('POST', '/noxio/tools/run', async (req, res) => {
+    const t = toolsCfg();
+    if (!t) throw new HttpError(404, 'tools are not enabled on this node (tools.enabled)', 'not_found');
+    const b = await req.body();
+    if (typeof b.tool !== 'string') throw new HttpError(400, 'tool is required', 'invalid_request');
+    log(`tool ${b.tool}: ${JSON.stringify(b.args ?? {}).slice(0, 200)}`);
+    sendJson(res, 200, { result: await runSystemTool(t, b.tool, b.args && typeof b.args === 'object' ? b.args : {}) });
+  });
+  router.on('POST', '/noxio/chats/:id/permission', async (req, res) => {
+    const c = getChat(req);
+    const b = await req.body();
+    if (typeof b.id !== 'string' || typeof b.allow !== 'boolean') throw new HttpError(400, 'id (string) and allow (true/false) are required', 'invalid_request');
+    if (!bridge.answerPermission(c.id, b.id, b.allow)) throw new HttpError(409, 'nothing is waiting for that answer (already answered, stopped or timed out)', 'conflict');
+    sendJson(res, 200, { ok: true });
   });
   router.on('POST', '/noxio/chats/:id/stop', (req, res) => sendJson(res, 200, { stopped: bridge.stop(getChat(req).id) }));
   router.on('GET', '/noxio/chats/:id/events', (req, res) => {

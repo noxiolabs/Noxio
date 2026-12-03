@@ -31,6 +31,8 @@ export interface NodeConfig {
   description?: string;
   /** Model used when a job for this node doesn't name one. */
   defaultModel?: string;
+  /** Chat models on this node get tools that act on it (commands, files); the node needs `tools.enabled`. */
+  tools?: boolean;
 }
 
 /** A machine that runs one system at a time (the PC: main | xwin | xubuntu). */
@@ -106,6 +108,16 @@ export interface NoxioConfig {
      * Read from the CLI's own rate-limit report after every call.
      */
     backgroundReserve: { fiveHour: number; sevenDay: number };
+    /**
+     * Folder where Claude works as a full Claude Code agent when a chat-page chat is with Claude
+     * (its tools, CLAUDE.md and memory; edits and commands wait for Approve in the chat).
+     * Unset: chat-page Claude only talks.
+     */
+    agentDir?: string;
+    /** One agent turn's limit, approvals included (default 60). */
+    agentTimeoutMinutes?: number;
+    /** How long an edit/command waits for Approve before it's denied (default 30). */
+    approvalWaitMinutes?: number;
   };
   /** Per-model settings, keyed by the exact model name. */
   models: Record<string, ModelConfig>;
@@ -119,6 +131,12 @@ export interface NoxioConfig {
    * Task jobs (try-and-fail coding loops) run model-written code through the
    * submitter's check command, so they are off unless enabled for this machine.
    */
+  /** On a node: let the hub run commands and file tools here for chat models (as this service's user). */
+  tools?: {
+    enabled: boolean;
+    /** Where relative paths and commands start (e.g. 'L:\\' on xwin). Default: the Noxio home. */
+    workDir?: string;
+  };
   tasks: {
     enabled: boolean;
     /** Model for tasks that don't name one. Default: the node's defaultModel / orchestrator model. */

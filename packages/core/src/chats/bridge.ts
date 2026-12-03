@@ -15,13 +15,22 @@
  * @<node> (its default model), @laptop, or a full id like @qwen3.5:35b@xwin.
  * Slash commands (/approve, /pc …) always go to the orchestrator's code.
  *
+ * Claude on the chat page: when `claudeAgent` is configured, a chat that is with
+ * Claude runs Claude Code as a full agent in that folder (one Claude Code session
+ * per chat). Edits and commands show Approve/Deny in the chat and wait.
+ *
  * Images: a user message can carry images (kept by the chat store). The laptop
  * model can't see them, so a message with images that would go to the
  * orchestrator goes straight to the vision model (the PC's default) instead.
  * Models get the most recent images inline; older ones are named, not re-sent.
  */
 
-import type { Chat, ChatMsg, ChatStore } from './store';
+import { randomUUID } from 'crypto';
+import { imageType, type Chat, type ChatMsg, type ChatStore } from './store';
+import { runClaudeAgent, type AgentImage } from './claude-agent';
+import { webTools } from '../agent/web-tools';
+import { toToolDefs } from '../agent/tools';
+import { NEEDS_OK, systemToolDefs } from '../tools/system-tools';
 import type { JobManager } from '../jobs/manager';
 import { FINISHED, type JobStore } from '../jobs/store';
 import { nodeIds, type AgentTool, type AgentToolContext } from '../agent/tools';
@@ -52,9 +61,82 @@ export interface BridgeDeps {
   /** Plugin tools for the orchestrator (downloads, …). */
   extraTools: () => AgentTool[];
   hasClaude: () => boolean;
+  /** Claude as a full agent on the chat page; undefined = chat-page Claude only talks (as a job). */
+  claudeAgent?: () => ClaudeAgentConfig | undefined;
   /** The model that answers messages with images when the orchestrator would ('model@node'). */
   visionTarget?: () => string | undefined;
   log: (m: string) => void;
+}
+
+/**
+ * The system prompt for a model the chat was handed to. These turns have no tools,
+ * so the model must not promise actions (it used to say "let me fix that" and stop).
+ */
+export function handedOffPrompt(model: string): string {
+  const at = model.lastIndexOf('@');
+  const where = model === 'claude' || model.startsWith('claude/') ? 'Claude, reached through the hub'
+    : at > 0 ? `running on the PC system '${model.slice(at + 1)}'` : 'running on the laptop (the hub)';
+  return [
+    `You are ${model}, ${where}, in the user's Noxio setup. Earlier assistant replies in this chat may come from other models; answer the user's last message.`,
+    'In this chat you can only talk: you have no tools, so you cannot run commands, read or change files or settings (not even on the machine you run on), or check anything yourself. Never say you will do, check or fix something.',
+    'The Noxio assistant (@noxio) has tools for: switching the PC between main, xwin and xubuntu, turning it on or off, downloads, status and jobs. When the user asks for one of those, do not explain how to do it by hand; reply only that it needs the assistant and give the exact message to send, for example: Send "@noxio switch the PC to xubuntu".',
+    "Anything else, including Noxio's own settings (the hub config ~/.config/noxio/config.json on the laptop, e.g. its allowedClients list), nobody in this chat can change: explain what is wrong and give exact steps the user can follow themselves.",
+  ].join('\n');
+}
+
+export interface ClaudeAgentConfig {
+  command: string;
+  commandArgs?: string[];
+  cwd: string;
+  model?: string;
+  timeoutMs: number;
+  approvalTimeoutMs: number;
+}
+
+/** Added to Claude Code's own system prompt when it answers on the chat page. */
+export const CLAUDE_CHAT_PROMPT = [
+  'The user is talking to you through the Noxio chat page (often on their phone), not a terminal.',
+  'Reading and searching run without asking. Every edit or command shows them an Approve / Deny button and waits, so group related changes and say in a few words what each one is for.',
+  "Keep replies short and easy to read on a phone. If something is denied, don't retry it; ask what they want instead.",
+].join('\n');
+
+/** Model rounds in one tool turn before it stops and reports. */
+export const MAX_TOOL_ROUNDS = 25;
+
+/** The system prompt for a PC model that has tools on its own system. */
+export function toolChatPrompt(model: string, node: string, info?: Record<string, string>, description?: string): string {
+  const where = info ? `${info.os} (${info.shell}), work folder ${info.workDir}, user ${info.user}` : 'details unknown until the first tool call';
+  return [
+    `You are ${model}, running on the PC system '${node}'${description ? ` (${description})` : ''}, in the user's Noxio setup. Earlier assistant replies in this chat may come from other models; answer the user's last message.`,
+    `You have tools that act on '${node}' only (${where}): run_command, read_file, list_dir, write_file, edit_file. Plus web_search and read_page for the internet. You cannot reach the user's laptop or its files.`,
+    'Use the tools to actually do what the user asks, then report what you did and what came out.',
+    'list_dir, read_file, web_search and read_page run straight away; run_command, write_file and edit_file wait for the user to tap Approve. So look around with list_dir and read_file, and use run_command only when you need a real command (sizes of whole folders, running programs, installs). If the user denies something, do not retry it; ask what they want instead.',
+    'Only the Noxio assistant can switch the PC between systems, turn it on or off, or start downloads: for those, tell the user to send a new message starting with @noxio.',
+  ].join('\n');
+}
+
+/** A tool call as one line for the steps list. */
+function toolLine(name: string, a: Record<string, any>): string {
+  const s = (v: unknown, n = 120) => { const t = String(v ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+  switch (name) {
+    case 'run_command': return `$ ${s(a.command, 160)}`;
+    case 'read_file': return `read ${s(a.path)}`;
+    case 'list_dir': return `list ${s(a.path || '.')}`;
+    case 'write_file': return `write ${s(a.path)}`;
+    case 'edit_file': return `edit ${s(a.path)}`;
+    case 'web_search': return `web search "${s(a.query, 80)}"`;
+    case 'read_page': return `read page ${s(a.url)}`;
+    default: return `${name} ${s(JSON.stringify(a))}`;
+  }
+}
+
+/** What the user is asked to approve. */
+function toolApproval(name: string, a: Record<string, any>, node: string): { title: string; detail: string } {
+  const s = (v: unknown, n: number) => { const t = String(v ?? ''); return t.length > n ? `${t.slice(0, n)}…` : t; };
+  if (name === 'run_command') return { title: `Run a command on ${node}${a.cwd ? ` (in ${s(a.cwd, 60)})` : ''}`, detail: s(a.command, 1200) };
+  if (name === 'write_file') return { title: `Write ${s(a.path, 100)} on ${node}`, detail: s(a.content, 800) };
+  if (name === 'edit_file') return { title: `Edit ${s(a.path, 100)} on ${node}`, detail: `- ${s(a.old_text, 500)}\n+ ${s(a.new_text, 500)}` };
+  return { title: `${name} on ${node}`, detail: s(JSON.stringify(a), 800) };
 }
 
 /** How many of a chat's most recent images go to a model with each turn. */
@@ -64,7 +146,12 @@ export class HttpishError extends Error {
   constructor(public status: number, message: string) { super(message); }
 }
 
-interface Running { ctrl: AbortController; job?: string }
+interface Running {
+  ctrl: AbortController;
+  job?: string;
+  /** Claude's edit/command waiting for the user's OK. */
+  perm?: { id: string; resolve: (allow: boolean) => void };
+}
 
 export class ChatBridge {
   private running = new Map<string, Running>();
@@ -139,7 +226,18 @@ export class ChatBridge {
     const r = this.running.get(chatId);
     if (!r) return false;
     r.ctrl.abort();
+    r.perm?.resolve(false);
     if (r.job) { try { this.d.manager.cancel(r.job); } catch { /* already gone */ } }
+    return true;
+  }
+
+  /** The user's answer to Claude's edit/command request. False when nothing with that id is waiting. */
+  answerPermission(chatId: string, id: string, allow: boolean): boolean {
+    const r = this.running.get(chatId);
+    if (!r?.perm || r.perm.id !== id) return false;
+    const p = r.perm;
+    r.perm = undefined;
+    p.resolve(allow);
     return true;
   }
 
@@ -152,7 +250,7 @@ export class ChatBridge {
         if (msg.status !== 'streaming') continue;
         const job = msg.job ? this.d.jobs.get(msg.job) : undefined;
         if (!job) {
-          this.d.chats.patch(chat.id, msg, { status: 'error', error: 'interrupted: the hub restarted', waiting: undefined, approve: undefined }, true);
+          this.d.chats.patch(chat.id, msg, { status: 'error', error: 'interrupted: the hub restarted', waiting: undefined, approve: undefined, permission: undefined }, true);
           continue;
         }
         if (this.running.has(chat.id)) continue;
@@ -171,10 +269,156 @@ export class ChatBridge {
       const target = await this.agentTurn(chat, r);
       if (!target || r.ctrl.signal.aborted) return;
       this.d.chats.setChat(chat.id, { responder: target }, true);
-      await this.modelTurn(chat, target, r);
+      await this.replyAs(chat, target, r);
       return;
     }
-    await this.modelTurn(chat, chat.responder, r);
+    await this.replyAs(chat, chat.responder, r);
+  }
+
+  private replyAs(chat: Chat, target: string, r: Running): Promise<void> {
+    if (target === 'claude' && this.d.claudeAgent?.()) return this.claudeTurn(chat, r);
+    const at = target.lastIndexOf('@');
+    const node = at > 0 ? target.slice(at + 1) : '';
+    if (node && this.d.ctx('chat').manager.nodeConfig(node)?.tools) return this.toolTurn(chat, target, node, r);
+    return this.modelTurn(chat, target, r);
+  }
+
+  /** Shows an Approve / Deny request on the message and waits for the answer (or Stop). */
+  private askUser(chatId: string, msg: ChatMsg, r: Running, req: { id: string; title: string; detail: string }): Promise<boolean> {
+    const { chats } = this.d;
+    return new Promise<boolean>((resolve) => {
+      r.perm = { id: req.id, resolve };
+      chats.patch(chatId, msg, { permission: req, waiting: 'waiting for your OK' }, true);
+    }).then((ok) => {
+      chats.patch(chatId, msg, { permission: undefined, waiting: undefined, steps: [...(msg.steps ?? []), `${ok ? '✓ approved' : '✗ denied'}: ${req.title}`] }, true);
+      return ok;
+    });
+  }
+
+  /**
+   * A PC model with tools on its own system: each model round is an interactive job (so the PC
+   * wakes or switches as usual); tool calls run on the node, web tools here, and commands or
+   * file changes wait for the user's Approve.
+   */
+  private async toolTurn(chat: Chat, model: string, node: string, r: Running): Promise<void> {
+    const { chats, jobs } = this.d;
+    const ctx = this.d.ctx(`chat:${chat.id}`);
+    const client = ctx.manager.nodes.get(node);
+    const msg = chats.add(chat.id, { role: 'assistant', content: '', by: model, status: 'streaming', steps: [], waiting: 'sending…' });
+    if (!client) { chats.patch(chat.id, msg, { status: 'error', error: `no node '${node}'`, waiting: undefined }, true); return; }
+    const web = webTools();
+    let info: { info: Record<string, string>; tools: any[] } | undefined;
+    try { info = await client.toolInfo(); } catch { /* PC off or switching: the first round wakes it */ }
+    const defs = [
+      ...(info?.tools ?? systemToolDefs({ workDir: 'the work folder' }, 'the system shell (PowerShell on Windows, bash on Linux)')),
+      ...toToolDefs(web),
+    ];
+    const messages: ChatMessage[] = [
+      { role: 'system', content: toolChatPrompt(model, node, info?.info, ctx.manager.nodeConfig(node)?.description) },
+      ...toHistory(chat, msg, (n) => chats.imageDataUrl(n)),
+    ];
+    const end = (fields: Partial<ChatMsg>) => chats.patch(chat.id, msg, { waiting: undefined, permission: undefined, ...fields }, true);
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
+      let jobId: string;
+      try {
+        const job = await this.d.manager.submit({
+          model, messages: [...messages], request: { model, messages: [...messages], tools: defs as any, stream: true } as any,
+          background: false, origin: `chat:${chat.id}`, title: `chat: ${chat.title.slice(0, 50)}`,
+        });
+        jobId = job.id;
+      } catch (err) { end({ status: 'error', error: (err as Error).message }); return; }
+      r.job = jobId;
+      chats.patch(chat.id, msg, { job: jobId }, true);
+      const failed = await this.follow(chat.id, msg, jobId, r, false);
+      r.job = undefined;
+      const job = jobs.get(jobId);
+      if (r.ctrl.signal.aborted || job?.status === 'cancelled') { end({ status: 'stopped' }); return; }
+      if (failed || job?.status !== 'done') { end({ status: 'error', error: failed ?? job?.error ?? `job ${job?.status}` }); return; }
+      const reply = job.completion?.choices?.[0]?.message;
+      const calls = reply?.tool_calls ?? [];
+      if (!calls.length) {
+        if (!msg.content && job.text) chats.patch(chat.id, msg, { content: job.text });
+        end({ status: 'done' });
+        return;
+      }
+      if (!info) { try { info = await client.toolInfo(); } catch { /* still not up: tool calls will say so */ } }
+      messages.push({ role: 'assistant', content: reply?.content ?? '', tool_calls: calls });
+      for (const call of calls) {
+        const name = call.function?.name ?? '';
+        let args: Record<string, any> = {};
+        try { args = call.function?.arguments ? JSON.parse(call.function.arguments) : {}; } catch { /* bad JSON: run with none */ }
+        chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), toolLine(name, args)], waiting: 'working…' });
+        let result: unknown;
+        const w = web.find((t) => t.name === name);
+        if (w) result = await w.run(args, ctx).catch((err) => ({ error: (err as Error).message }));
+        else if (NEEDS_OK.has(name) && !(await this.askUser(chat.id, msg, r, { id: call.id, ...toolApproval(name, args, node) }))) {
+          result = { error: 'The user denied this. Do not retry it; ask them what they want instead.' };
+        } else {
+          if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
+          result = await client.runTool(name, args, r.ctrl.signal).then((x: any) => x?.result ?? x).catch((err) => ({ error: (err as Error).message }));
+        }
+        if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
+        const text = JSON.stringify(result);
+        messages.push({ role: 'tool', tool_call_id: call.id, name, content: text.length > 30_000 ? `${text.slice(0, 30_000)}…(cut)` : text });
+      }
+      // The next round's text starts a new paragraph instead of running on.
+      if (msg.content && !msg.content.endsWith('\n')) chats.append(chat.id, msg, '\n\n');
+      chats.patch(chat.id, msg, { waiting: 'thinking…' });
+    }
+    chats.append(chat.id, msg, `\n\n(Stopped after ${MAX_TOOL_ROUNDS} tool rounds. Say "continue" to go on.)`);
+    end({ status: 'done' });
+  }
+
+  /** Claude as a full agent: this chat's Claude Code session gets the user's message (and what it missed). */
+  private async claudeTurn(chat: Chat, r: Running): Promise<void> {
+    const cfg = this.d.claudeAgent!()!;
+    const { chats } = this.d;
+    const msg = chats.add(chat.id, { role: 'assistant', content: '', by: 'claude', status: 'streaming', steps: [], waiting: 'starting Claude…' });
+    const before = chat.messages.slice(0, chat.messages.indexOf(msg));
+    const lastUser = [...before].reverse().find((m) => m.role === 'user');
+    const resume = !!chat.claudeSession;
+    const sessionId = chat.claudeSession ?? randomUUID();
+
+    // Messages the session hasn't seen (all of them on the first turn), as plain text before the new one.
+    const missed = toHistory({ ...chat, messages: before.slice(resume ? chat.claudeSeen ?? 0 : 0) }, lastUser ?? msg)
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant (another model)'}: ${typeof m.content === 'string' ? m.content : ''}`);
+    const ask = lastUser?.content.trim() || (lastUser?.images?.length ? 'What do you see in the attached image?' : '');
+    const prompt = missed.length
+      ? `${resume ? 'Meanwhile in this chat, other models answered:' : 'Earlier in this Noxio chat:'}\n\n${missed.join('\n\n')}\n\n---\n\n${ask}`
+      : ask;
+    const images: AgentImage[] = [];
+    for (const n of lastUser?.images ?? []) {
+      const url = chats.imageDataUrl(n);
+      if (url) images.push({ mediaType: imageType(n)!, data: url.slice(url.indexOf(',') + 1) });
+    }
+
+    const out = await runClaudeAgent({
+      command: cfg.command, commandArgs: cfg.commandArgs, cwd: cfg.cwd, model: cfg.model,
+      sessionId, resume, prompt, images, appendSystemPrompt: CLAUDE_CHAT_PROMPT,
+      signal: r.ctrl.signal, timeoutMs: cfg.timeoutMs, approvalTimeoutMs: cfg.approvalTimeoutMs,
+      onText: (t) => {
+        if (msg.waiting) chats.patch(chat.id, msg, { waiting: undefined });
+        chats.append(chat.id, msg, t);
+      },
+      onStep: (line) => chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), line], waiting: msg.content ? undefined : 'working…' }),
+      askApproval: (a) => new Promise<boolean>((resolve) => {
+        r.perm = { id: a.id, resolve };
+        chats.patch(chat.id, msg, { permission: { id: a.id, title: a.title, detail: a.detail }, waiting: 'waiting for your OK' }, true);
+      }).then((ok) => {
+        chats.patch(chat.id, msg, { permission: undefined, waiting: undefined, steps: [...(msg.steps ?? []), `${ok ? '✓ approved' : '✗ denied'}: ${a.title}`] }, true);
+        return ok;
+      }),
+    });
+
+    // Keep the session once Claude has answered in it; a first turn that never started leaves none behind.
+    if (out.text || !out.error || resume) chats.setChat(chat.id, { claudeSession: sessionId, claudeSeen: chat.messages.indexOf(msg) + 1 }, true);
+    const stopped = out.error === 'stopped' || r.ctrl.signal.aborted;
+    chats.patch(chat.id, msg, {
+      waiting: undefined, permission: undefined,
+      ...(stopped ? { status: 'stopped' } : out.error ? { status: 'error', error: out.error } : { status: 'done' }),
+    }, true);
   }
 
   /** The orchestrator's turn. Returns the model it handed the chat to, if it did. */
@@ -237,7 +481,7 @@ export class ChatBridge {
     const { chats } = this.d;
     const msg = chats.add(chat.id, { role: 'assistant', content: '', by: model, status: 'streaming', waiting: 'sending…' });
     const messages: ChatMessage[] = [
-      { role: 'system', content: `You are ${model} in the user's Noxio setup. Earlier assistant replies in this chat may come from other models; answer the user's last message.` },
+      { role: 'system', content: handedOffPrompt(model) },
       ...toHistory(chat, msg, (n) => chats.imageDataUrl(n)),
     ];
     try {
@@ -251,8 +495,11 @@ export class ChatBridge {
     }
   }
 
-  /** Streams a job's events into a message until the job finishes or the user stops it. */
-  private async follow(chatId: string, msg: ChatMsg, jobId: string, r: Running): Promise<void> {
+  /**
+   * Streams a job's events into a message until the job finishes or the user stops it.
+   * With `final` false (a tool round) the message stays open and the job's error is returned.
+   */
+  private async follow(chatId: string, msg: ChatMsg, jobId: string, r: Running, final = true): Promise<string | undefined> {
     const { chats, jobs } = this.d;
     let failed: string | undefined;
     await jobs.follow(jobId, 0, (ev) => {
@@ -272,6 +519,7 @@ export class ChatBridge {
       }
     }, r.ctrl.signal);
 
+    if (!final) { chats.patch(chatId, msg, { approve: undefined }); return failed; }
     const job = jobs.get(jobId);
     const end: Partial<ChatMsg> = { waiting: undefined, approve: undefined };
     if (!msg.content && job?.text) end.content = job.text;
@@ -280,6 +528,7 @@ export class ChatBridge {
     else if (failed || job?.status !== 'done') { end.status = 'error'; end.error = failed ?? job?.error ?? `job ${job?.status}`; }
     else end.status = 'done';
     chats.patch(chatId, msg, end, true);
+    return failed;
   }
 }
 

@@ -116,6 +116,16 @@ export class NodeClient {
     return this.json(`/noxio/jobs/${encodeURIComponent(id)}`, { timeoutMs: 5000 });
   }
 
+  /** What the node's tools act on (OS, shell, work folder) and their definitions. */
+  async toolInfo(): Promise<{ info: Record<string, string>; tools: unknown[] }> {
+    return this.json('/noxio/tools', { timeoutMs: 8000 });
+  }
+
+  /** Runs one tool on the node (the hub has already asked the user where needed). */
+  async runTool(tool: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+    return this.json('/noxio/tools/run', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ tool, args }), timeoutMs: 960_000, signal });
+  }
+
   async cancel(id: string): Promise<void> {
     await this.json(`/noxio/jobs/${encodeURIComponent(id)}/cancel`, { method: 'POST', timeoutMs: 5000 });
   }

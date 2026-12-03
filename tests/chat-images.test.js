@@ -155,3 +155,14 @@ describe('toHistory with images', () => {
     expect(h.map((m) => m.content)).toEqual(['old ones\n\n[3 images attached; not shown here]', 'ok', '[3 images attached; not shown here]']);
   });
 });
+
+describe('handed-off models', () => {
+  it('are told they can only talk, where they run, and to point actions at @noxio', async () => {
+    const { handedOffPrompt } = await import('../packages/core/dist/chats/bridge');
+    const p = handedOffPrompt('qwen3.6-35b-heretic@xwin');
+    expect(p).toContain("running on the PC system 'xwin'");
+    expect(p).toMatch(/no tools/);
+    expect(p).toContain('@noxio');
+    expect(handedOffPrompt('claude')).toContain('Claude, reached through the hub');
+  });
+});

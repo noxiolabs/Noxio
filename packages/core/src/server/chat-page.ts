@@ -50,6 +50,9 @@ details.steps div { font-family:ui-monospace, Menlo, Consolas, monospace; white-
 .wait::before { content:""; width:10px; height:10px; border-radius:50%; border:2px solid var(--acc); border-right-color:transparent; animation:spin 0.9s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
 .err { color:var(--bad); font-size:13.5px; }
+.perm { border:1px solid var(--acc); border-radius:10px; padding:8px 10px; margin:6px 0; font-size:13.5px; background:var(--card); }
+.perm pre { margin:6px 0; max-height:40vh; overflow:auto; white-space:pre-wrap; word-break:break-word; }
+.perm .row { display:flex; gap:8px; margin-top:4px; }
 .body p { margin:0 0 8px; } .body p:last-child { margin-bottom:0; }
 .body h1, .body h2, .body h3, .body h4 { margin:10px 0 6px; line-height:1.3; } .body h1 { font-size:1.25em; } .body h2 { font-size:1.15em; } .body h3, .body h4 { font-size:1.05em; }
 .body ul, .body ol { margin:4px 0 8px; padding-left:22px; }
@@ -188,6 +191,11 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     if (x.content) { var r = md(x.content); codeBlocks[x.id] = r.blocks; h += '<div class="body">' + r.html + '</div>'; }
     if (x.handoff) h += '<div class="route">→ handed to <b>' + esc(label(x.handoff.to)) + '</b>' + (x.handoff.reason ? ' · ' + esc(x.handoff.reason) : '') + '</div>';
     if (x.status === 'streaming') h += '<div class="wait">' + esc(x.waiting || (x.content ? '' : 'thinking…')) + (x.approve ? ' <button type="button" class="small primary" data-approve="' + esc(x.approve) + '">Approve</button>' : '') + '</div>';
+    if (x.permission) {
+      var pid = esc(x.permission.id);
+      h += '<div class="perm"><div><b>' + esc(label(x.by)) + ' wants to:</b> ' + esc(x.permission.title) + '</div>' + (x.permission.detail ? '<pre>' + esc(x.permission.detail) + '</pre>' : '') +
+        '<div class="row"><button type="button" class="small primary" data-perm="' + pid + '" data-allow="1">Approve</button><button type="button" class="small" data-perm="' + pid + '" data-allow="0">Deny</button></div></div>';
+    }
     if (x.status === 'error') h += '<div class="err">' + esc(x.error || 'failed') + '</div>';
     return h + '</div>';
   }
@@ -364,6 +372,12 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   $('log').onclick = function (e) {
     if (e.target.tagName === 'IMG' && e.target.src) { window.open(e.target.src, '_blank', 'noopener'); return; }
     var b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.perm && chat) {
+      Array.prototype.forEach.call(b.parentNode.querySelectorAll('button'), function (y) { y.disabled = true; });
+      api('/noxio/chats/' + chat.id + '/permission', { method: 'POST', body: JSON.stringify({ id: b.dataset.perm, allow: b.dataset.allow === '1' }) })
+        .catch(function (err) { alert(err.message); });
+      return;
+    }
     if (b.dataset.approve) { b.disabled = true; api('/noxio/jobs/' + b.dataset.approve + '/approve', { method: 'POST' }).catch(function (err) { alert(err.message); b.disabled = false; }); return; }
     var text = null;
     if (b.dataset.msg && chat) { var x = chat.messages.find(function (y) { return y.id === b.dataset.msg; }); text = x && x.content; }

@@ -32,6 +32,8 @@ export interface ChatMsg {
   approve?: string;
   /** On the orchestrator's message: the model it handed the conversation to. */
   handoff?: { to: string; reason?: string };
+  /** While Claude (agent) waits for the user's OK to edit a file or run a command. */
+  permission?: { id: string; title: string; detail: string };
   /** On a user message: attached images, as file names in the store's images folder. */
   images?: string[];
   error?: string;
@@ -44,6 +46,10 @@ export interface Chat {
   updatedAt: number;
   /** Who answers the next message: 'noxio' or the model the chat was handed to. */
   responder: string;
+  /** The Claude Code session behind this chat's Claude turns (agent mode). */
+  claudeSession?: string;
+  /** How many of the chat's messages that session has seen (later ones from other models are passed on). */
+  claudeSeen?: number;
   messages: ChatMsg[];
 }
 
@@ -150,7 +156,7 @@ export class ChatStore extends EventEmitter {
   }
 
   /** Changes chat-level fields and tells followers. */
-  setChat(id: string, fields: Partial<Pick<Chat, 'title' | 'responder'>>, running = false): Chat {
+  setChat(id: string, fields: Partial<Pick<Chat, 'title' | 'responder' | 'claudeSession' | 'claudeSeen'>>, running = false): Chat {
     const chat = this.must(id);
     Object.assign(chat, fields);
     chat.updatedAt = Date.now();
