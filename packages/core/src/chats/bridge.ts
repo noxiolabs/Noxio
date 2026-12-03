@@ -126,7 +126,23 @@ const ASK_CLAUDE_DEF = {
 };
 
 /** Model rounds in one tool turn before it stops and reports. */
-export const MAX_TOOL_ROUNDS = 25;
+export const MAX_TOOL_ROUNDS = 60;
+
+/** Asked of the model when it runs out of rounds, so "continue" starts from its findings instead of from scratch. */
+export const HANDOFF_PROMPT = `You have used all ${MAX_TOOL_ROUNDS} tool rounds for this message. Do not call any tools. Write a short handoff for yourself to continue from: what you found (exact paths, versions, facts), what is done, what failed, and the next 3 steps. Plain list, no preamble.`;
+
+/** Times Claude may let a PC model go on past the round limit in one message, before the user has to say "continue". */
+export const MAX_AUTO_CONTINUE = 3;
+
+export const SUPERVISOR_PROMPT = [
+  "You supervise a smaller local AI model doing a task on the user's PC with tools. It ran out of tool rounds for this message.",
+  'Decide whether it should keep going by itself. Start your reply with CONTINUE or STOP, then one or two short sentences.',
+  'CONTINUE only if it is making real progress toward the user\'s goal; add concrete directions for the next steps (exact commands or paths where you can).',
+  'STOP if it is going in circles, repeating the same exploration, blocked on something only the user can do, or if the task is harmful, illegal or not something you would help with; say why.',
+].join('\n');
+
+/** Steps of an earlier reply passed back to the model, newest last. */
+const HISTORY_STEPS = 40;
 
 /** The system prompt for a PC model that has tools on its own system. */
 export function toolChatPrompt(model: string, node: string, info?: Record<string, string>, description?: string): string {
@@ -383,6 +399,7 @@ export class ChatBridge {
     const read: string[] = [];
     let nudged = false;
 
+    for (let batch = 0; ; batch++) {
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
       let jobId: string;
@@ -483,8 +500,58 @@ export class ChatBridge {
       if (msg.content && !msg.content.endsWith('\n')) chats.append(chat.id, msg, '\n\n');
       chats.patch(chat.id, msg, { waiting: 'thinking…' });
     }
-    chats.append(chat.id, msg, `\n\n(Stopped after ${MAX_TOOL_ROUNDS} tool rounds. Say "continue" to go on.)`);
+    // Out of rounds: one last round without tools for a handoff, kept in the reply so "continue" builds on it.
+    chats.append(chat.id, msg, `\n\n**Progress so far** (step limit reached):\n\n`);
+    messages.push({ role: 'user', content: HANDOFF_PROMPT });
+    let handoff = '';
+    try {
+      const job = await this.d.manager.submit({
+        model, messages: [...messages], request: { model, messages: [...messages], stream: true } as any,
+        background: false, origin: `chat:${chat.id}`, title: `chat: ${chat.title.slice(0, 50)} (handoff)`,
+      });
+      r.job = job.id;
+      await this.follow(chat.id, msg, job.id, r, false);
+      r.job = undefined;
+      handoff = jobs.get(job.id)?.text ?? '';
+    } catch { /* no handoff: the steps list still goes along */ }
+    if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
+
+    // Claude decides whether it goes on by itself (up to MAX_AUTO_CONTINUE times), instead of the user saying "continue".
+    const check = batch < MAX_AUTO_CONTINUE && this.d.advise ? await this.checkIn(chat, msg, r, handoff) : undefined;
+    if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
+    if (check?.go) {
+      messages.push({ role: 'assistant', content: handoff || '(no handoff written)' });
+      messages.push({ role: 'user', content: `Continue the task. Directions from Claude: ${check.advice}` });
+      chats.append(chat.id, msg, `\n\n**Claude: continue** — ${check.advice}\n\n`);
+      chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), `▶ Claude: continue (${batch + 2}/${MAX_AUTO_CONTINUE + 1})`], waiting: 'thinking…' }, true);
+      continue;
+    }
+    if (check) chats.append(chat.id, msg, `\n\n**Claude: stop** — ${check.advice}`);
+    chats.append(chat.id, msg, `\n\n(Stopped after ${(batch + 1) * MAX_TOOL_ROUNDS} tool rounds. Say "continue" to go on from here.)`);
     end({ status: 'done' });
+    return;
+    }
+  }
+
+  /** Asks Claude whether a PC model that ran out of rounds should go on. Errors mean stop. */
+  private async checkIn(chat: Chat, msg: ChatMsg, r: Running, handoff: string): Promise<{ go: boolean; advice: string }> {
+    this.d.chats.patch(chat.id, msg, { waiting: 'asking Claude whether to continue…' });
+    const lastUser = [...chat.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+    const input = [
+      `The user asked: ${lastUser.slice(0, 1500)}`,
+      `The model's progress note:\n${handoff.slice(0, 4000) || '(none)'}`,
+      `Its last steps:\n${(msg.steps ?? []).slice(-30).join('\n') || '(none)'}`,
+    ].join('\n\n');
+    try {
+      const out = (await this.d.advise!(SUPERVISOR_PROMPT, input)).trim();
+      if (r.ctrl.signal.aborted) return { go: false, advice: 'stopped' };
+      const go = /^\W*continue\b/i.test(out);
+      const advice = out.replace(/^\W*(continue|stop)\b[:\s-]*/i, '').trim() || (go ? 'carry on' : 'no reason given');
+      this.d.chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), `💬 Claude (check-in): ${out.replace(/\s+/g, ' ').slice(0, 300)}`] });
+      return { go, advice };
+    } catch (err) {
+      return { go: false, advice: `could not reach Claude (${(err as Error).message})` };
+    }
   }
 
   /** Claude as a full agent: this chat's Claude Code session gets the user's message (and what it missed). */
@@ -702,7 +769,11 @@ export function toHistory(chat: Chat, until: ChatMsg, image?: (name: string) => 
   for (const m of msgs) {
     if (m.status === 'error' || (!m.content.trim() && !m.images?.length)) continue;
     if (m.handoff) continue; // the orchestrator's "handing over" note is not part of the conversation
-    if (!m.images?.length) { out.push({ role: m.role, content: m.content }); continue; }
+    // A tool reply's steps go along, so a follow-up ("continue") knows what was already looked at and run.
+    const steps = m.role === 'assistant' && m.steps?.length
+      ? `\n\n[Steps taken in this reply${m.steps.length > HISTORY_STEPS ? ` (last ${HISTORY_STEPS} of ${m.steps.length})` : ''}:\n${m.steps.slice(-HISTORY_STEPS).join('\n')}]`
+      : '';
+    if (!m.images?.length) { out.push({ role: m.role, content: m.content + steps }); continue; }
     const urls = image ? m.images.filter((n) => sendable.has(n)).map(image).filter((u): u is string => !!u) : [];
     const note = `[${m.images.length} image${m.images.length > 1 ? 's' : ''} attached${urls.length < m.images.length ? (urls.length ? `; ${urls.length} shown` : '; not shown here') : ''}]`;
     const text = m.content.trim() ? `${m.content}\n\n${note}` : note;
