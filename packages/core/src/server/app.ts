@@ -567,6 +567,13 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   const bridge = new ChatBridge({
     chats, manager, jobs: store, ctx: agentCtx, extraTools: () => plugins.tools,
     hasClaude: () => !!registry.get('claude'), visionTarget: pcTarget, log,
+    // ask_claude for stuck PC models: Claude (default model) with no tools, 3 min at most.
+    advise: registry.get('claude') ? async (system, input) => {
+      const r = await registry.resolve('claude');
+      if (r.kind !== 'local') throw new Error('Claude is not available on this hub');
+      const out = await r.provider.chat({ model: r.model, messages: [{ role: 'system', content: system }, { role: 'user', content: input }] }, { signal: AbortSignal.timeout(180_000) });
+      return textOf(out.choices[0]?.message?.content ?? '').trim();
+    } : undefined,
     // Auto mode's reviewer: Claude Haiku with no tools, 45 s at most.
     judge: async (system, input) => {
       const r = await registry.resolve('claude/haiku');
@@ -661,7 +668,7 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   });
   // System tools for chat models on this machine (a PC node). The hub asks the user before
   // commands and edits; this only executes, as this service's user.
-  const toolsCfg = () => (config.tools?.enabled ? { workDir: config.tools.workDir || home } : undefined);
+  const toolsCfg = () => (config.tools?.enabled ? { workDir: config.tools.workDir || home, home } : undefined);
   router.on('GET', '/noxio/tools', (_req, res) => {
     const t = toolsCfg();
     if (!t) throw new HttpError(404, 'tools are not enabled on this node (tools.enabled)', 'not_found');

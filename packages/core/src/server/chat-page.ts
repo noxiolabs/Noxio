@@ -75,6 +75,8 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
 .thumb img { width:56px; height:56px; object-fit:cover; border-radius:8px; display:block; border:1px solid var(--line); }
 .thumb button { position:absolute; top:-7px; right:-7px; padding:0 6px; border-radius:999px; font-size:12px; line-height:18px; }
 .msg.user .imgs { display:flex; gap:6px; flex-wrap:wrap; margin:2px 0 4px; }
+.shots { display:flex; gap:6px; flex-wrap:wrap; margin:4px 0; }
+.shots img { max-width:min(360px, 100%); border-radius:8px; border:1px solid var(--line); cursor:zoom-in; display:block; }
 .msg.user .imgs img { max-width:min(240px, 100%); max-height:240px; border-radius:8px; display:block; cursor:zoom-in; background:var(--chip); min-width:40px; min-height:40px; }
 .empty { margin:auto; color:var(--dim); text-align:center; max-width:440px; }
 #login { margin:auto; padding:16px; max-width:460px; width:100%; }
@@ -194,6 +196,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     h += '</div>';
     if (x.steps && x.steps.length) h += '<details class="steps"><summary>' + x.steps.length + ' step' + (x.steps.length > 1 ? 's' : '') + '</summary><div>' + esc(x.steps.join('\n')) + '</div></details>';
     if (x.content) { var r = md(x.content); codeBlocks[x.id] = r.blocks; h += '<div class="body">' + r.html + '</div>'; }
+    if (x.images && x.images.length) h += '<div class="shots">' + x.images.map(function (n) { return '<img alt="screenshot" data-img="' + esc(n) + '"' + (imgCache[n] ? ' src="' + imgCache[n] + '"' : '') + '>'; }).join('') + '</div>';
     if (x.handoff) h += '<div class="route">→ handed to <b>' + esc(label(x.handoff.to)) + '</b>' + (x.handoff.reason ? ' · ' + esc(x.handoff.reason) : '') + '</div>';
     if (x.status === 'streaming') h += '<div class="wait">' + esc(x.waiting || (x.content ? '' : 'thinking…')) + (x.approve ? ' <button type="button" class="small primary" data-approve="' + esc(x.approve) + '">Approve</button>' : '') + '</div>';
     if (x.permission) {

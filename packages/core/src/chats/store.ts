@@ -133,6 +133,17 @@ export class ChatStore extends EventEmitter {
     return name;
   }
 
+  /** Saves an image given as a data: URL (e.g. a browser screenshot) and returns its name. */
+  saveImageData(dataUrl: string, base = 'image'): string | undefined {
+    const m = dataUrl.match(/^data:image\/(png|jpeg|webp|gif);base64,(.+)$/);
+    if (!m) return undefined;
+    const name = `${Date.now().toString(36)}-${base.replace(/[^\w-]/g, '_').slice(0, 40)}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
+    const dir = path.join(this.dir, 'images');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(dir, name), Buffer.from(m[2], 'base64'), { mode: 0o600 });
+    return name;
+  }
+
   /** Full path of a kept image, or undefined when the name isn't one. */
   imagePath(name: string): string | undefined {
     if (!imageType(name)) return undefined;

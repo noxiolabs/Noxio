@@ -68,3 +68,16 @@ describe('autoDecide', () => {
     expect(judgeInput(cmd('npm test'))).not.toMatch(/because|reason/i);
   });
 });
+
+describe('needsOk', () => {
+  it('asks before commands, file changes and browser clicks/typing; not before looking', async () => {
+    const { needsOk } = await import('../packages/core/dist/tools/system-tools');
+    expect(needsOk('run_command', {})).toBe(true);
+    expect(needsOk('write_file', {})).toBe(true);
+    expect(needsOk('browser', { action: 'click', n: 3 })).toBe(true);
+    expect(needsOk('browser', { action: 'type', n: 2, text: 'x' })).toBe(true);
+    expect(needsOk('browser', { action: 'open', url: 'https://example.com' })).toBe(false);
+    expect(needsOk('browser', { action: 'screenshot' })).toBe(false);
+    expect(needsOk('read_file', { path: 'a' })).toBe(false);
+  });
+});

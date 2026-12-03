@@ -48,11 +48,11 @@ export function htmlToText(html: string): { title: string; text: string } {
   return { title, text };
 }
 
-async function checkPublic(url: URL): Promise<void> {
+export async function checkPublic(url: URL): Promise<void> {
   if (!/^https?:$/.test(url.protocol)) throw new Error('only http(s) pages');
   const host = url.hostname.replace(/^\[|\]$/g, '');
   const addrs = isIP(host) ? [host] : (await lookup(host, { all: true })).map((a) => a.address);
-  if (!addrs.length || addrs.some(isPrivateAddress)) throw new Error('that address is on this machine or the local network; read_page only opens public sites');
+  if (!addrs.length || addrs.some(isPrivateAddress)) throw new Error('that address is on this machine or the local network; only public sites can be opened');
 }
 
 async function readPage(raw: string, signal?: AbortSignal): Promise<{ url: string; title: string; text: string; truncated: boolean }> {

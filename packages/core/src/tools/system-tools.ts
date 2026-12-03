@@ -12,11 +12,21 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { BROWSER_TOOL_DEF, runBrowser } from './browser';
 
-export interface SystemToolsConfig { workDir: string }
+export interface SystemToolsConfig {
+  workDir: string;
+  /** Noxio home, for the browser profile. */
+  home?: string;
+}
 
 /** Tools that change something: the hub waits for the user's Approve before running them. */
 export const NEEDS_OK = new Set(['run_command', 'write_file', 'edit_file']);
+
+/** True when this call waits for the user's OK (browser clicks and typing too). */
+export function needsOk(tool: string, args: Record<string, any>): boolean {
+  return NEEDS_OK.has(tool) || (tool === 'browser' && (args.action === 'click' || args.action === 'type'));
+}
 
 const OUTPUT_CHARS = 20_000;
 const READ_BYTES = 200_000;
@@ -47,6 +57,7 @@ export function systemToolDefs(cfg: SystemToolsConfig, shell = isWin ? 'PowerShe
       { path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
     def('edit_file', 'Replace one exact piece of text in a file with new text. old_text must appear exactly once. The user approves it first.',
       { path: { type: 'string' }, old_text: { type: 'string' }, new_text: { type: 'string' } }, ['path', 'old_text', 'new_text']),
+    BROWSER_TOOL_DEF,
   ];
 }
 
@@ -81,6 +92,7 @@ export async function runSystemTool(cfg: SystemToolsConfig, tool: string, args: 
   try {
     switch (tool) {
       case 'run_command': return await runCommand(cfg, args);
+      case 'browser': return await runBrowser(cfg.home ?? cfg.workDir, args);
       case 'read_file': {
         const file = p(args.path);
         const st = fs.statSync(file);

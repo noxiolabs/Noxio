@@ -30,6 +30,7 @@ function startStub() {
       let out;
       if (last.role === 'tool') out = { content: `result: ${last.content}` };
       else if (/LIST/.test(last.content) && b.tools?.some((t) => t.function.name === 'list_dir')) out = { tool_calls: [{ index: 0, id: 'c-list', type: 'function', function: { name: 'list_dir', arguments: '{}' } }] };
+      else if (/STUCK/.test(last.content)) out = { tool_calls: [{ index: 0, id: 'c-ask', type: 'function', function: { name: 'ask_claude', arguments: JSON.stringify({ question: 'how do I list hidden files?' }) } }] };
       else if (/RUN (.+)/.test(last.content)) out = { tool_calls: [{ index: 0, id: `c-${Date.now()}`, type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ command: last.content.match(/RUN (.+)/)[1] }) } }] };
       else if (/WRITE (\S+)/.test(last.content)) out = { tool_calls: [{ index: 0, id: `c-${Date.now()}`, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: last.content.match(/WRITE (\S+)/)[1], content: 'written by the model' }) } }] };
       else out = { content: `tools offered: ${(b.tools ?? []).map((t) => t.function.name).join(',')}` };
@@ -103,7 +104,7 @@ describe('PC models with tools in the chat', () => {
     id = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'lab' }) })).body.id;
     await say(id, 'which tools?');
     let chat = await settle(id, 2);
-    expect(chat.messages[1].content).toBe('tools offered: run_command,read_file,list_dir,write_file,edit_file,web_search,read_page');
+    expect(chat.messages[1].content).toBe('tools offered: run_command,read_file,list_dir,write_file,edit_file,browser,web_search,read_page,ask_claude');
     await say(id, 'LIST the folder');
     chat = await settle(id, 4);
     expect(chat.messages[3].steps).toEqual(['list .']);
@@ -137,6 +138,17 @@ describe('PC models with tools in the chat', () => {
       method: 'POST', headers: { authorization: `Bearer ${NODE_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'list_dir', args: {} }),
     });
     expect(res.status).toBe(404);
+  });
+});
+
+describe('ask_claude', () => {
+  it('gets directions from Claude and passes them back to the model, logged in the steps', async () => {
+    process.env.FAKE_JUDGE_REPLY = 'Use ls -la in the folder.';
+    const id = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'lab' }) })).body.id;
+    await say(id, 'I am STUCK');
+    const m = (await settle(id, 2)).messages[1];
+    expect(m.steps).toEqual(['asked Claude: how do I list hidden files?', '💬 Claude: Use ls -la in the folder.']);
+    expect(m.content).toBe('result: {"advice":"Use ls -la in the folder."}');
   });
 });
 

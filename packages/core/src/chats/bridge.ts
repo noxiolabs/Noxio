@@ -30,7 +30,7 @@ import { imageType, type Chat, type ChatMsg, type ChatStore } from './store';
 import { runClaudeAgent, type AgentImage } from './claude-agent';
 import { webTools } from '../agent/web-tools';
 import { toToolDefs } from '../agent/tools';
-import { NEEDS_OK, systemToolDefs } from '../tools/system-tools';
+import { needsOk, systemToolDefs } from '../tools/system-tools';
 import { autoDecide, type PendingAction } from './auto-approve';
 import type { JobManager } from '../jobs/manager';
 import { FINISHED, type JobStore } from '../jobs/store';
@@ -62,6 +62,8 @@ export interface BridgeDeps {
   /** Plugin tools for the orchestrator (downloads, …). */
   extraTools: () => AgentTool[];
   hasClaude: () => boolean;
+  /** Directions from Claude for a stuck local model (ask_claude): system prompt + input → advice text. */
+  advise?: (system: string, input: string) => Promise<string>;
   /** Auto mode's reviewer: sends a system prompt + input to a small Claude model, returns its text. */
   judge?: (system: string, input: string) => Promise<string>;
   /** Claude as a full agent on the chat page; undefined = chat-page Claude only talks (as a job). */
@@ -103,6 +105,25 @@ export const CLAUDE_CHAT_PROMPT = [
   "Keep replies short and easy to read on a phone. If something is denied, don't retry it; ask what they want instead.",
 ].join('\n');
 
+/** ask_claude calls allowed in one tool turn. */
+export const MAX_ASK_CLAUDE = 2;
+
+export const ADVISOR_PROMPT = [
+  "You advise a smaller local AI model that is doing a task on the user's PC through tools and got stuck.",
+  'Its tools: run_command (a shell command; the user approves it), read_file, list_dir, write_file, edit_file, web_search, read_page. It cannot reach the user\'s laptop.',
+  'Reply with short, concrete next steps it can follow with those tools: exact commands or paths where you can. If the task is not possible or needs the user, say so plainly. No preamble.',
+].join('\n');
+
+/** The ask_claude tool definition for PC tool turns. */
+const ASK_CLAUDE_DEF = {
+  type: 'function' as const,
+  function: {
+    name: 'ask_claude',
+    description: `Ask Claude (a stronger model) for directions when you are stuck: after two failed tries, or when you are not sure how to do something. Say what you are trying to do, what you tried and what went wrong. At most ${MAX_ASK_CLAUDE} times per message.`,
+    parameters: { type: 'object', properties: { question: { type: 'string' } }, required: ['question'] },
+  },
+};
+
 /** Model rounds in one tool turn before it stops and reports. */
 export const MAX_TOOL_ROUNDS = 25;
 
@@ -111,9 +132,9 @@ export function toolChatPrompt(model: string, node: string, info?: Record<string
   const where = info ? `${info.os} (${info.shell}), work folder ${info.workDir}, user ${info.user}` : 'details unknown until the first tool call';
   return [
     `You are ${model}, running on the PC system '${node}'${description ? ` (${description})` : ''}, in the user's Noxio setup. Earlier assistant replies in this chat may come from other models; answer the user's last message.`,
-    `You have tools that act on '${node}' only (${where}): run_command, read_file, list_dir, write_file, edit_file. Plus web_search and read_page for the internet. You cannot reach the user's laptop or its files.`,
+    `You have tools that act on '${node}' only (${where}): run_command, read_file, list_dir, write_file, edit_file, browser (a real browser: open pages, click, type, screenshots you can see). Plus web_search and read_page for the internet, and ask_claude for directions when you are stuck (after two failed tries, or when unsure how). You cannot reach the user's laptop or its files.`,
     'Use the tools to actually do what the user asks, then report what you did and what came out.',
-    'list_dir, read_file, web_search and read_page run straight away; run_command, write_file and edit_file wait for the user to tap Approve. So look around with list_dir and read_file, and use run_command only when you need a real command (sizes of whole folders, running programs, installs). If the user denies something, do not retry it; ask what they want instead.',
+    'list_dir, read_file, web_search, read_page and browser open/scroll/back/screenshot run straight away; run_command, write_file, edit_file and browser click/type wait for the user to tap Approve. So look around with list_dir and read_file, and use run_command only when you need a real command (sizes of whole folders, running programs, installs). If the user denies something, do not retry it; ask what they want instead.',
     'Only the Noxio assistant can switch the PC between systems, turn it on or off, or start downloads: for those, tell the user to send a new message starting with @noxio.',
   ].join('\n');
 }
@@ -129,6 +150,8 @@ function toolLine(name: string, a: Record<string, any>): string {
     case 'edit_file': return `edit ${s(a.path)}`;
     case 'web_search': return `web search "${s(a.query, 80)}"`;
     case 'read_page': return `read page ${s(a.url)}`;
+    case 'ask_claude': return `asked Claude: ${s(a.question, 160)}`;
+    case 'browser': return `browser ${a.action}${a.url ? ` ${s(a.url)}` : ''}${a.n ? ` [${a.n}]${a.label ? ` "${s(a.label, 60)}"` : ''}` : ''}${a.text ? ` "${s(a.text, 60)}"` : ''}`;
     default: return `${name} ${s(JSON.stringify(a))}`;
   }
 }
@@ -139,6 +162,12 @@ function toolApproval(name: string, a: Record<string, any>, node: string): { tit
   if (name === 'run_command') return { title: `Run a command on ${node}${a.cwd ? ` (in ${s(a.cwd, 60)})` : ''}`, detail: s(a.command, 1200) };
   if (name === 'write_file') return { title: `Write ${s(a.path, 100)} on ${node}`, detail: s(a.content, 800) };
   if (name === 'edit_file') return { title: `Edit ${s(a.path, 100)} on ${node}`, detail: `- ${s(a.old_text, 500)}\n+ ${s(a.new_text, 500)}` };
+  if (name === 'browser') {
+    const what = a.label ? `"${s(a.label, 80)}"` : `element [${a.n}]`;
+    return a.action === 'type'
+      ? { title: `Type into ${what} in the browser on ${node}${a.submit ? ' and submit' : ''}`, detail: s(a.text, 500) }
+      : { title: `Click ${what} in the browser on ${node}`, detail: `element [${a.n}] on the page it has open` };
+  }
   return { title: `${name} on ${node}`, detail: s(JSON.stringify(a), 800) };
 }
 
@@ -336,7 +365,9 @@ export class ChatBridge {
     const defs = [
       ...(info?.tools ?? systemToolDefs({ workDir: 'the work folder' }, 'the system shell (PowerShell on Windows, bash on Linux)')),
       ...toToolDefs(web),
+      ...(this.d.advise ? [ASK_CLAUDE_DEF] : []),
     ];
+    let asked = 0;
     const messages: ChatMessage[] = [
       { role: 'system', content: toolChatPrompt(model, node, info?.info, ctx.manager.nodeConfig(node)?.description) },
       ...toHistory(chat, msg, (n) => chats.imageDataUrl(n)),
@@ -380,12 +411,30 @@ export class ChatBridge {
         const w = web.find((t) => t.name === name);
         const key = `${name}:${JSON.stringify(args)}`;
         if (w) result = await w.run(args, ctx).catch((err) => ({ error: (err as Error).message }));
-        else if (NEEDS_OK.has(name) && denied.has(key)) {
+        else if (name === 'ask_claude' && this.d.advise) {
+          if (++asked > MAX_ASK_CLAUDE) result = { error: `You already asked Claude ${MAX_ASK_CLAUDE} times for this message. Report to the user what you tried and where you are stuck.` };
+          else {
+            chats.patch(chat.id, msg, { waiting: 'asking Claude…' });
+            const lastUser = [...chat.messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+            const input = [
+              `Machine: ${info ? `${info.info.os} (${info.info.shell}), work folder ${info.info.workDir}` : node}`,
+              `The user asked: ${lastUser.slice(0, 1500)}`,
+              `Steps so far:\n${(msg.steps ?? []).slice(-12).join('\n') || '(none)'}`,
+              `The model asks: ${String(args.question ?? '').slice(0, 2000)}`,
+            ].join('\n\n');
+            result = await this.d.advise(ADVISOR_PROMPT, input)
+              .then((advice) => {
+                chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), `💬 Claude: ${advice.replace(/\s+/g, ' ').slice(0, 300)}`] });
+                return { advice };
+              })
+              .catch((err) => ({ error: `Claude is not available right now (${(err as Error).message}). Carry on without it or ask the user.` }));
+          }
+        } else if (needsOk(name, args) && denied.has(key)) {
           chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), '✗ denied again (asked already)'] });
           result = { error: 'The user already denied exactly this. Stop trying it; tell them what you would need and ask what they want instead.' };
-        } else if (NEEDS_OK.has(name) && !(await this.approve(chat, msg, r, { id: call.id, ...toolApproval(name, args, node) }, {
-          kind: name === 'run_command' ? 'command' : name === 'write_file' ? 'write' : 'edit',
-          target: String(name === 'run_command' ? args.command ?? '' : args.path ?? ''),
+        } else if (needsOk(name, args) && !(await this.approve(chat, msg, r, { id: call.id, ...toolApproval(name, args, node) }, {
+          kind: name === 'run_command' ? 'command' : name === 'write_file' ? 'write' : name === 'edit_file' ? 'edit' : 'other',
+          target: name === 'browser' ? `browser ${args.action} ${args.label ?? `element [${args.n}]`}${args.text ? ` typing "${String(args.text).slice(0, 200)}"${args.submit ? ' and submitting' : ''}` : ''}` : String(name === 'run_command' ? args.command ?? '' : args.path ?? ''),
           content: name === 'write_file' ? String(args.content ?? '') : name === 'edit_file' ? `- ${args.old_text ?? ''}\n+ ${args.new_text ?? ''}` : undefined,
           os: info?.info.os ?? 'unknown', workDir: info?.info.workDir ?? '(unknown)', tool: name,
         }))) {
@@ -396,8 +445,17 @@ export class ChatBridge {
           result = await client.runTool(name, args, r.ctrl.signal).then((x: any) => x?.result ?? x).catch((err) => ({ error: (err as Error).message }));
         }
         if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
+        // A screenshot: shown in the chat, and given to the model as an image right after the tool result.
+        let shot: string | undefined;
+        if (result && typeof result === 'object' && typeof (result as any).image === 'string') {
+          shot = (result as any).image;
+          result = { ...(result as any), image: '(screenshot taken: you see it in the next message)' };
+          const saved = chats.saveImageData(shot!, 'screenshot');
+          if (saved) chats.patch(chat.id, msg, { images: [...(msg.images ?? []), saved] }, true);
+        }
         const text = JSON.stringify(result);
         messages.push({ role: 'tool', tool_call_id: call.id, name, content: text.length > 30_000 ? `${text.slice(0, 30_000)}…(cut)` : text });
+        if (shot) messages.push({ role: 'user', content: [{ type: 'text', text: '(the browser screenshot you asked for)' }, { type: 'image_url', image_url: { url: shot } }] });
       }
       // The next round's text starts a new paragraph instead of running on.
       if (msg.content && !msg.content.endsWith('\n')) chats.append(chat.id, msg, '\n\n');
