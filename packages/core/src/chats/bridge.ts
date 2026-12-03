@@ -31,6 +31,7 @@ import { runClaudeAgent, type AgentImage } from './claude-agent';
 import { webTools } from '../agent/web-tools';
 import { toToolDefs } from '../agent/tools';
 import { NEEDS_OK, systemToolDefs } from '../tools/system-tools';
+import { autoDecide, type PendingAction } from './auto-approve';
 import type { JobManager } from '../jobs/manager';
 import { FINISHED, type JobStore } from '../jobs/store';
 import { nodeIds, type AgentTool, type AgentToolContext } from '../agent/tools';
@@ -61,6 +62,8 @@ export interface BridgeDeps {
   /** Plugin tools for the orchestrator (downloads, …). */
   extraTools: () => AgentTool[];
   hasClaude: () => boolean;
+  /** Auto mode's reviewer: sends a system prompt + input to a small Claude model, returns its text. */
+  judge?: (system: string, input: string) => Promise<string>;
   /** Claude as a full agent on the chat page; undefined = chat-page Claude only talks (as a job). */
   claudeAgent?: () => ClaudeAgentConfig | undefined;
   /** The model that answers messages with images when the orchestrator would ('model@node'). */
@@ -283,8 +286,29 @@ export class ChatBridge {
     return this.modelTurn(chat, target, r);
   }
 
+  /**
+   * Gets the OK for an action: in Auto mode the allowlist / denylist / Claude judge may approve it
+   * (logged in the steps); otherwise, or when it says "ask", the user decides.
+   */
+  private async approve(chat: Chat, msg: ChatMsg, r: Running, req: { id: string; title: string; detail: string }, action: PendingAction): Promise<boolean> {
+    let reason: string | undefined;
+    if (chat.auto) {
+      const judge = this.d.judge ?? (() => Promise.reject(new Error('no reviewer configured')));
+      this.d.chats.patch(chat.id, msg, { waiting: 'checking (Auto)…' });
+      const d = await autoDecide(action, judge);
+      if (r.ctrl.signal.aborted) return false;
+      if (d.verdict === 'allow') {
+        const how = d.by === 'allowlist' ? 'read-only' : `Claude: ${d.reason}`;
+        this.d.chats.patch(chat.id, msg, { waiting: undefined, steps: [...(msg.steps ?? []), `✓ auto-approved (${how}): ${req.title}`] }, true);
+        return true;
+      }
+      reason = `Auto mode asks you: ${d.reason}`;
+    }
+    return this.askUser(chat.id, msg, r, { ...req, ...(reason ? { reason } : {}) });
+  }
+
   /** Shows an Approve / Deny request on the message and waits for the answer (or Stop). */
-  private askUser(chatId: string, msg: ChatMsg, r: Running, req: { id: string; title: string; detail: string }): Promise<boolean> {
+  private askUser(chatId: string, msg: ChatMsg, r: Running, req: { id: string; title: string; detail: string; reason?: string }): Promise<boolean> {
     const { chats } = this.d;
     return new Promise<boolean>((resolve) => {
       r.perm = { id: req.id, resolve };
@@ -318,6 +342,8 @@ export class ChatBridge {
       ...toHistory(chat, msg, (n) => chats.imageDataUrl(n)),
     ];
     const end = (fields: Partial<ChatMsg>) => chats.patch(chat.id, msg, { waiting: undefined, permission: undefined, ...fields }, true);
+    // Actions the user denied in this turn: the same call again is denied without asking twice.
+    const denied = new Set<string>();
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
@@ -352,8 +378,18 @@ export class ChatBridge {
         chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), toolLine(name, args)], waiting: 'working…' });
         let result: unknown;
         const w = web.find((t) => t.name === name);
+        const key = `${name}:${JSON.stringify(args)}`;
         if (w) result = await w.run(args, ctx).catch((err) => ({ error: (err as Error).message }));
-        else if (NEEDS_OK.has(name) && !(await this.askUser(chat.id, msg, r, { id: call.id, ...toolApproval(name, args, node) }))) {
+        else if (NEEDS_OK.has(name) && denied.has(key)) {
+          chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), '✗ denied again (asked already)'] });
+          result = { error: 'The user already denied exactly this. Stop trying it; tell them what you would need and ask what they want instead.' };
+        } else if (NEEDS_OK.has(name) && !(await this.approve(chat, msg, r, { id: call.id, ...toolApproval(name, args, node) }, {
+          kind: name === 'run_command' ? 'command' : name === 'write_file' ? 'write' : 'edit',
+          target: String(name === 'run_command' ? args.command ?? '' : args.path ?? ''),
+          content: name === 'write_file' ? String(args.content ?? '') : name === 'edit_file' ? `- ${args.old_text ?? ''}\n+ ${args.new_text ?? ''}` : undefined,
+          os: info?.info.os ?? 'unknown', workDir: info?.info.workDir ?? '(unknown)', tool: name,
+        }))) {
+          denied.add(key);
           result = { error: 'The user denied this. Do not retry it; ask them what they want instead.' };
         } else {
           if (r.ctrl.signal.aborted) { end({ status: 'stopped' }); return; }
@@ -403,12 +439,11 @@ export class ChatBridge {
         chats.append(chat.id, msg, t);
       },
       onStep: (line) => chats.patch(chat.id, msg, { steps: [...(msg.steps ?? []), line], waiting: msg.content ? undefined : 'working…' }),
-      askApproval: (a) => new Promise<boolean>((resolve) => {
-        r.perm = { id: a.id, resolve };
-        chats.patch(chat.id, msg, { permission: { id: a.id, title: a.title, detail: a.detail }, waiting: 'waiting for your OK' }, true);
-      }).then((ok) => {
-        chats.patch(chat.id, msg, { permission: undefined, waiting: undefined, steps: [...(msg.steps ?? []), `${ok ? '✓ approved' : '✗ denied'}: ${a.title}`] }, true);
-        return ok;
+      askApproval: (a) => this.approve(chat, msg, r, { id: a.id, title: a.title, detail: a.detail }, {
+        kind: a.tool === 'Bash' ? 'command' : a.tool === 'Write' ? 'write' : /^(Edit|MultiEdit|NotebookEdit)$/.test(a.tool) ? 'edit' : 'other',
+        target: String(a.tool === 'Bash' ? a.input.command ?? '' : a.input.file_path ?? a.input.notebook_path ?? JSON.stringify(a.input)),
+        content: a.tool === 'Write' ? String(a.input.content ?? '') : a.tool === 'Bash' ? undefined : a.detail,
+        os: process.platform === 'win32' ? 'windows' : 'linux', workDir: cfg.cwd, tool: a.tool,
       }),
     });
 

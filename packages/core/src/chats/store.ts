@@ -33,7 +33,7 @@ export interface ChatMsg {
   /** On the orchestrator's message: the model it handed the conversation to. */
   handoff?: { to: string; reason?: string };
   /** While Claude (agent) waits for the user's OK to edit a file or run a command. */
-  permission?: { id: string; title: string; detail: string };
+  permission?: { id: string; title: string; detail: string; reason?: string };
   /** On a user message: attached images, as file names in the store's images folder. */
   images?: string[];
   error?: string;
@@ -46,6 +46,8 @@ export interface Chat {
   updatedAt: number;
   /** Who answers the next message: 'noxio' or the model the chat was handed to. */
   responder: string;
+  /** Auto mode: safe actions run without asking (chats/auto-approve.ts). */
+  auto?: boolean;
   /** The Claude Code session behind this chat's Claude turns (agent mode). */
   claudeSession?: string;
   /** How many of the chat's messages that session has seen (later ones from other models are passed on). */
@@ -59,7 +61,7 @@ export type ChatSummary = Omit<Chat, 'messages'> & { count: number };
 export type ChatEvent =
   | { type: 'msg'; msg: ChatMsg }
   | { type: 'delta'; id: string; content: string }
-  | { type: 'chat'; title: string; responder: string; running: boolean };
+  | { type: 'chat'; title: string; responder: string; running: boolean; auto: boolean };
 
 const ID = /^[a-z0-9]{6,32}$/;
 /** Image file names the store keeps (the upload endpoint's naming, with an image extension). */
@@ -112,9 +114,9 @@ export class ChatStore extends EventEmitter {
     return out.sort((a, b) => b.updatedAt - a.updatedAt);
   }
 
-  create(init: { title?: string; responder?: string } = {}): Chat {
+  create(init: { title?: string; responder?: string; auto?: boolean } = {}): Chat {
     const now = Date.now();
-    const chat: Chat = { id: newChatId(), title: init.title ?? '', createdAt: now, updatedAt: now, responder: init.responder ?? 'noxio', messages: [] };
+    const chat: Chat = { id: newChatId(), title: init.title ?? '', createdAt: now, updatedAt: now, responder: init.responder ?? 'noxio', ...(init.auto ? { auto: true } : {}), messages: [] };
     this.cache.set(chat.id, chat);
     this.saveNow(chat.id);
     return chat;
@@ -156,12 +158,12 @@ export class ChatStore extends EventEmitter {
   }
 
   /** Changes chat-level fields and tells followers. */
-  setChat(id: string, fields: Partial<Pick<Chat, 'title' | 'responder' | 'claudeSession' | 'claudeSeen'>>, running = false): Chat {
+  setChat(id: string, fields: Partial<Pick<Chat, 'title' | 'responder' | 'claudeSession' | 'claudeSeen' | 'auto'>>, running = false): Chat {
     const chat = this.must(id);
     Object.assign(chat, fields);
     chat.updatedAt = Date.now();
     this.saveNow(id);
-    this.emit(id, { type: 'chat', title: chat.title, responder: chat.responder, running } satisfies ChatEvent);
+    this.emit(id, { type: 'chat', title: chat.title, responder: chat.responder, running, auto: !!chat.auto } satisfies ChatEvent);
     return chat;
   }
 

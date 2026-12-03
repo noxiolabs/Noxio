@@ -30,6 +30,7 @@ function startStub() {
       let out;
       if (last.role === 'tool') out = { content: `result: ${last.content}` };
       else if (/LIST/.test(last.content) && b.tools?.some((t) => t.function.name === 'list_dir')) out = { tool_calls: [{ index: 0, id: 'c-list', type: 'function', function: { name: 'list_dir', arguments: '{}' } }] };
+      else if (/RUN (.+)/.test(last.content)) out = { tool_calls: [{ index: 0, id: `c-${Date.now()}`, type: 'function', function: { name: 'run_command', arguments: JSON.stringify({ command: last.content.match(/RUN (.+)/)[1] }) } }] };
       else if (/WRITE (\S+)/.test(last.content)) out = { tool_calls: [{ index: 0, id: `c-${Date.now()}`, type: 'function', function: { name: 'write_file', arguments: JSON.stringify({ path: last.content.match(/WRITE (\S+)/)[1], content: 'written by the model' }) } }] };
       else out = { content: `tools offered: ${(b.tools ?? []).map((t) => t.function.name).join(',')}` };
       const finish = out.tool_calls ? 'tool_calls' : 'stop';
@@ -67,6 +68,7 @@ const settle = (id, n) => until(async () => { const c = await chatOf(id); return
 const say = (id, content) => api(`/noxio/chats/${id}/messages`, { method: 'POST', body: JSON.stringify({ content }) });
 
 beforeAll(async () => {
+  process.env.FAKE_CLAUDE_MODE = 'judge';
   stub = await startStub();
   const stubUrl = `http://127.0.0.1:${stub.address().port}`;
   work = fs.mkdtempSync(path.join(os.tmpdir(), 'nx-tools-work-'));
@@ -79,7 +81,9 @@ beforeAll(async () => {
   plain = await createCore(nodeCfg({}), fs.mkdtempSync(path.join(os.tmpdir(), 'nx-tools-plain-')), { noActivity: true, log: () => {}, pollMs: 50 });
   hub = await createCore(mergeConfig(defaultConfig(), {
     nodeId: 'hub', server: { host: '127.0.0.1', port: 0 }, token: TOKEN, ollama: { url: 'http://127.0.0.1:9' },
-    openaiCompat: [{ id: 'stub', url: stubUrl }], claude: { enabled: false }, orchestrator: { model: 'stub/big' },
+    openaiCompat: [{ id: 'stub', url: stubUrl }], orchestrator: { model: 'stub/big' },
+    // Claude here is only Auto mode's judge (the fake CLI in judge mode).
+    claude: { enabled: true, command: process.execPath, commandArgs: [path.join(__dirname, 'fixtures', 'fake-claude.js')], timeoutSeconds: 5 },
     nodes: [{ id: 'lab', url: `http://127.0.0.1:${node.servers[0].address().port}`, token: NODE_TOKEN, allowUncensored: true, defaultModel: 'stub/big', tools: true }],
   }), fs.mkdtempSync(path.join(os.tmpdir(), 'nx-tools-hub-')), { noActivity: true, log: () => {}, pollMs: 50 });
   base = `http://127.0.0.1:${hub.servers[0].address().port}`;
@@ -133,5 +137,65 @@ describe('PC models with tools in the chat', () => {
       method: 'POST', headers: { authorization: `Bearer ${NODE_TOKEN}`, 'content-type': 'application/json' }, body: JSON.stringify({ tool: 'list_dir', args: {} }),
     });
     expect(res.status).toBe(404);
+  });
+});
+
+describe('Auto mode', () => {
+  let id;
+  const steps = async (n) => (await settle(id, n)).messages[n - 1];
+
+  it('runs read-only commands without asking, and logs it', async () => {
+    id = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'lab', auto: true }) })).body.id;
+    expect((await chatOf(id)).auto).toBe(true);
+    await say(id, 'RUN ls');
+    const m = await steps(2);
+    expect(m.steps).toEqual(['$ ls', '✓ auto-approved (read-only): Run a command on lab']);
+    expect(m.content).toContain('hello.txt');
+  });
+
+  it('lets the Claude judge approve a safe write', async () => {
+    process.env.FAKE_JUDGE_REPLY = '{"verdict":"safe","reason":"a small note in the work folder"}';
+    await say(id, 'WRITE auto.txt');
+    const m = await steps(4);
+    expect(m.steps).toEqual(['write auto.txt', '✓ auto-approved (Claude: a small note in the work folder): Write auto.txt on lab']);
+    expect(fs.existsSync(path.join(work, 'auto.txt'))).toBe(true);
+  });
+
+  it('asks the user, with the reason, when the judge says ask', async () => {
+    process.env.FAKE_JUDGE_REPLY = '{"verdict":"ask","reason":"overwrites a file"}';
+    await say(id, 'WRITE asked.txt');
+    const perm = await until(async () => (await chatOf(id)).messages[5]?.permission);
+    expect(perm.reason).toBe('Auto mode asks you: overwrites a file');
+    await api(`/noxio/chats/${id}/permission`, { method: 'POST', body: JSON.stringify({ id: perm.id, allow: false }) });
+    await steps(6);
+    expect(fs.existsSync(path.join(work, 'asked.txt'))).toBe(false);
+  });
+
+  it('always asks for denylisted commands, even when the judge would say safe', async () => {
+    process.env.FAKE_JUDGE_REPLY = '{"verdict":"safe","reason":"fine"}';
+    await say(id, 'RUN rm hello.txt');
+    const perm = await until(async () => (await chatOf(id)).messages[7]?.permission);
+    expect(perm.reason).toBe('Auto mode asks you: deletes files');
+    await api(`/noxio/chats/${id}/permission`, { method: 'POST', body: JSON.stringify({ id: perm.id, allow: false }) });
+    await steps(8);
+    expect(fs.existsSync(path.join(work, 'hello.txt'))).toBe(true);
+  });
+
+  it('asks when the judge fails', async () => {
+    process.env.FAKE_JUDGE_REPLY = 'FAIL';
+    await say(id, 'WRITE failjudge.txt');
+    const perm = await until(async () => (await chatOf(id)).messages[9]?.permission);
+    expect(perm.reason).toMatch(/^Auto mode asks you: reviewer unavailable/);
+    await api(`/noxio/chats/${id}/permission`, { method: 'POST', body: JSON.stringify({ id: perm.id, allow: false }) });
+    await steps(10);
+  });
+
+  it('can be switched off per chat', async () => {
+    await api(`/noxio/chats/${id}`, { method: 'PATCH', body: JSON.stringify({ auto: false }) });
+    await say(id, 'RUN ls');
+    const perm = await until(async () => (await chatOf(id)).messages[11]?.permission);
+    expect(perm.reason).toBeUndefined();
+    await api(`/noxio/chats/${id}/permission`, { method: 'POST', body: JSON.stringify({ id: perm.id, allow: false }) });
+    await steps(12);
   });
 });

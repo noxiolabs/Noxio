@@ -567,6 +567,13 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   const bridge = new ChatBridge({
     chats, manager, jobs: store, ctx: agentCtx, extraTools: () => plugins.tools,
     hasClaude: () => !!registry.get('claude'), visionTarget: pcTarget, log,
+    // Auto mode's reviewer: Claude Haiku with no tools, 45 s at most.
+    judge: async (system, input) => {
+      const r = await registry.resolve('claude/haiku');
+      if (r.kind !== 'local') throw new Error('Claude is not available on this hub');
+      const out = await r.provider.chat({ model: r.model, messages: [{ role: 'system', content: system }, { role: 'user', content: input }] }, { signal: AbortSignal.timeout(45_000) });
+      return textOf(out.choices[0]?.message?.content ?? '');
+    },
     claudeAgent: () => {
       const c = config.claude;
       if (!c.enabled || !c.agentDir || !registry.get('claude')) return undefined;
@@ -607,14 +614,15 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   router.on('GET', '/noxio/chats', (_req, res) => sendJson(res, 200, { data: chats.list().map((c) => ({ ...c, running: bridge.isRunning(c.id) })) }));
   router.on('POST', '/noxio/chats', async (req, res) => {
     const b = await req.body();
-    sendJson(res, 201, chats.create({ title: typeof b.title === 'string' ? b.title.slice(0, 120) : undefined, responder: responderOf(b.responder) }));
+    sendJson(res, 201, chats.create({ title: typeof b.title === 'string' ? b.title.slice(0, 120) : undefined, responder: responderOf(b.responder), auto: b.auto === true }));
   });
   router.on('GET', '/noxio/chats/:id', (req, res) => sendJson(res, 200, { ...getChat(req), running: bridge.isRunning(req.params.id) }));
   router.on('PATCH', '/noxio/chats/:id', async (req, res) => {
     const c = getChat(req);
     const b = await req.body();
-    const fields: { title?: string; responder?: string } = {};
+    const fields: { title?: string; responder?: string; auto?: boolean } = {};
     if (typeof b.title === 'string') fields.title = b.title.slice(0, 120);
+    if (typeof b.auto === 'boolean') fields.auto = b.auto;
     if (b.responder !== undefined) fields.responder = responderOf(b.responder);
     const { messages, ...rest } = chats.setChat(c.id, fields, bridge.isRunning(c.id));
     sendJson(res, 200, rest);

@@ -136,3 +136,15 @@ describe('describeApproval', () => {
     expect(describeApproval('Write', { file_path: '/b.md', content: 'hi' })).toEqual({ title: 'Write /b.md', detail: 'hi' });
   });
 });
+
+describe('Auto mode for Claude sessions', () => {
+  it('runs Claude\'s requests through the same check (here the reviewer is unavailable, so it asks)', async () => {
+    const id = (await api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: 'claude', auto: true }) })).body.id;
+    await say(id, 'EDIT with auto on');
+    const perm = await until(async () => (await chatOf(id)).messages[1]?.permission, 15000);
+    expect(perm.reason).toMatch(/^Auto mode asks you: /);
+    await api(`/noxio/chats/${id}/permission`, { method: 'POST', body: JSON.stringify({ id: perm.id, allow: true }) });
+    const chat = await settle(id, 2);
+    expect(chat.messages[1].content).toBe('edit allowed');
+  });
+});

@@ -34,6 +34,9 @@ select { padding:6px 8px; min-width:0; max-width:46vw; }
 button { padding:7px 12px; cursor:pointer; flex:0 0 auto; }
 button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
 button.small { padding:2px 8px; font-size:12.5px; border-radius:8px; }
+#auto { font-size:13px; padding:6px 9px; color:var(--dim); }
+#auto[aria-pressed="true"] { background:var(--acc); border-color:var(--acc); color:#fff; }
+.perm .why { color:var(--dim); font-size:12.5px; margin-top:2px; }
 a { color:var(--acc); }
 #log { flex:1 1 auto; overflow-y:auto; padding:16px; display:flex; flex-direction:column; gap:14px; }
 .msg { max-width:min(760px, 100%); word-break:break-word; }
@@ -91,6 +94,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   <button id="menu" aria-label="Chats">☰</button>
   <span class="t" id="title" title="Rename">Noxio</span>
   <select id="to" aria-label="Who answers"><option value="noxio">noxio</option></select>
+  <button id="auto" aria-pressed="false" title="Auto: safe actions run without asking; risky ones still come to you">Auto</button>
   <button id="new" aria-label="New chat">＋</button>
 </header>
 <div id="login" hidden>
@@ -113,6 +117,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   var chat = null;          // the open chat: { id, title, responder, running, messages }
   var stream = null;        // AbortController of its event stream
   var pendingTo = 'noxio';  // who answers a chat that doesn't exist yet
+  var pendingAuto = false;  // Auto mode for a chat that doesn't exist yet
   var titleBase = document.title;
   var pend = [];            // images picked for the next message: { path (on the hub), url (preview) }
   var imgCache = {};        // image name → blob URL (images need the token, so <img> can't load them directly)
@@ -193,7 +198,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     if (x.status === 'streaming') h += '<div class="wait">' + esc(x.waiting || (x.content ? '' : 'thinking…')) + (x.approve ? ' <button type="button" class="small primary" data-approve="' + esc(x.approve) + '">Approve</button>' : '') + '</div>';
     if (x.permission) {
       var pid = esc(x.permission.id);
-      h += '<div class="perm"><div><b>' + esc(label(x.by)) + ' wants to:</b> ' + esc(x.permission.title) + '</div>' + (x.permission.detail ? '<pre>' + esc(x.permission.detail) + '</pre>' : '') +
+      h += '<div class="perm"><div><b>' + esc(label(x.by)) + ' wants to:</b> ' + esc(x.permission.title) + '</div>' + (x.permission.reason ? '<div class="why">' + esc(x.permission.reason) + '</div>' : '') + (x.permission.detail ? '<pre>' + esc(x.permission.detail) + '</pre>' : '') +
         '<div class="row"><button type="button" class="small primary" data-perm="' + pid + '" data-allow="1">Approve</button><button type="button" class="small" data-perm="' + pid + '" data-allow="0">Deny</button></div></div>';
     }
     if (x.status === 'error') h += '<div class="err">' + esc(x.error || 'failed') + '</div>';
@@ -207,6 +212,8 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     $('to').value = chat ? chat.responder : pendingTo;
     if (!$('to').value) { var o = document.createElement('option'); o.value = o.textContent = chat ? chat.responder : pendingTo; $('to').appendChild(o); $('to').value = o.value; }
     $('go').textContent = chat && chat.running ? 'Stop' : 'Send';
+    var autoOn = chat ? !!chat.auto : pendingAuto;
+    $('auto').setAttribute('aria-pressed', autoOn ? 'true' : 'false');
     if (!chat || !chat.messages.length) {
       log.innerHTML = '<div class="empty"><b>noxio</b> answers first: it handles the PC, downloads and quick questions, and hands real work to a bigger model (the PC models or Claude). That model\'s replies show its name, and the chat stays with it until you switch back.<br><br>Pick who answers at the top, or start a message with <code>@claude</code>, <code>@xwin</code> or <code>@noxio</code>.</div>';
       return;
@@ -292,7 +299,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
             if (!chat || chat.id !== id) return;
             if (ev.type === 'snapshot') { chat = ev.chat; wasRunning = chat.running; render(); }
             else if (ev.type === 'chat') {
-              chat.title = ev.title; chat.responder = ev.responder; chat.running = ev.running; render();
+              chat.title = ev.title; chat.responder = ev.responder; chat.running = ev.running; chat.auto = ev.auto; render();
               if (wasRunning && !ev.running && document.hidden) document.title = '● ' + titleBase;
               wasRunning = ev.running;
             } else if (ev.type === 'msg') {
@@ -329,7 +336,7 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
   }
 
   function send(text, images) {
-    var go = chat ? Promise.resolve(chat.id) : api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: pendingTo }) }).then(function (c) { open(c.id); return c.id; });
+    var go = chat ? Promise.resolve(chat.id) : api('/noxio/chats', { method: 'POST', body: JSON.stringify({ responder: pendingTo, auto: pendingAuto }) }).then(function (c) { open(c.id); return c.id; });
     return go.then(function (id) { return api('/noxio/chats/' + id + '/messages', { method: 'POST', body: JSON.stringify({ content: text, images: images && images.length ? images : undefined }) }); })
       .catch(function (e) { alert(e.message); });
   }
@@ -399,6 +406,11 @@ textarea { flex:1 1 auto; resize:none; padding:9px 12px; max-height:40vh; min-he
     api('/noxio/chats/' + chat.id, { method: 'PATCH', body: JSON.stringify({ responder: v }) }).catch(function (e) { alert(e.message); render(); });
   };
   $('new').onclick = fresh;
+  $('auto').onclick = function () {
+    if (!chat) { pendingAuto = !pendingAuto; render(); return; }
+    var want = !chat.auto;
+    api('/noxio/chats/' + chat.id, { method: 'PATCH', body: JSON.stringify({ auto: want }) }).then(function () { chat.auto = want; render(); }).catch(function (e) { alert(e.message); });
+  };
   $('menu').onclick = function () { list(); $('drawer').classList.add('open'); };
   $('drawer').onclick = function (e) {
     if (e.target === $('drawer')) { $('drawer').classList.remove('open'); return; }

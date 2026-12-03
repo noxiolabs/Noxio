@@ -23,6 +23,8 @@ export interface AgentApproval {
   title: string;
   /** The command, or the file and the change, shortened for a phone screen. */
   detail: string;
+  /** The tool's raw input (for Auto mode's check). */
+  input: Record<string, any>;
 }
 
 export interface AgentImage { mediaType: string; data: string }
@@ -144,7 +146,7 @@ export function runClaudeAgent(o: AgentTurnOptions): Promise<AgentTurnResult> {
         pending.add(id);
         const d = describeApproval(r.tool_name, r.input ?? {}, r.description);
         const wait = setTimeout(() => answer(id, false, r.input, 'Nobody approved this in the Noxio chat in time.'), o.approvalTimeoutMs);
-        o.askApproval({ id, tool: r.tool_name, ...d })
+        o.askApproval({ id, tool: r.tool_name, ...d, input: r.input ?? {} })
           .then((ok) => answer(id, ok, r.input), () => answer(id, false, r.input))
           .finally(() => clearTimeout(wait));
       } else if (ev.type === 'control_request') {
