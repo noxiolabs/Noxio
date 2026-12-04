@@ -74,3 +74,28 @@ describe('a PC switch that keeps failing', () => {
     expect(j.reason).toMatch(/couldn't switch the PC/);
   });
 });
+
+describe('switching to the system the PC is already on', () => {
+  it('does nothing (no restart) when the PC is already there', async () => {
+    sim.state = 'main';
+    const before = switches;
+    const r = await hub.manager.powerAction('pc', 'switch', 'main');
+    expect(r).toMatchObject({ ok: true, state: 'main', message: 'already on: main' });
+    expect(switches).toBe(before);
+  });
+
+  it('starts the PC in that system when it is off', async () => {
+    sim.state = 'off';
+    const before = switches;
+    const r = await hub.manager.powerAction('pc', 'switch', 'lab');
+    expect(r).toMatchObject({ ok: true, state: 'off', message: 'starting the PC in lab' });
+    expect(await until(() => sim.state === 'lab')).toBe(true);
+    expect(switches).toBe(before);
+  });
+
+  it('asks which system when none is given', async () => {
+    const r = await hub.manager.powerAction('pc', 'switch');
+    expect(r.ok).toBe(false);
+    expect(r.message).toMatch(/which system/);
+  });
+});

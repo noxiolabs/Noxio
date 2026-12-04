@@ -721,11 +721,13 @@ export class JobManager {
     if (slot.transitioning) return { ok: false, state: slot.power, message: 'a power action is already in progress' };
     if (system && !pc.systems.includes(system)) return { ok: false, state: slot.power, message: `unknown system '${system}' (${pc.systems.join(', ')})` };
 
-    if (action === 'on' && slot.power === 'off') {
+    if (action === 'switch' && !system) return { ok: false, state: slot.power, message: `say which system to switch to (${pc.systems.join(', ')})` };
+    // Switching a machine that is off starts it in that system; switching to the system it's on does nothing.
+    if ((action === 'on' || action === 'switch') && slot.power === 'off') {
       void this.runPower(slot, () => pc.powerOn(system ?? pc.systems[0]), system ?? pc.systems[0]);
       return { ok: true, state: 'off', message: `starting the PC in ${system ?? pc.systems[0]}` };
     }
-    if (action === 'on' && (!system || system === slot.power)) return { ok: true, state: slot.power, message: `already on: ${slot.power}` };
+    if ((action === 'on' || action === 'switch') && (!system || system === slot.power)) return { ok: true, state: slot.power, message: `already on: ${slot.power}` };
 
     // Switching or powering off a running machine: check who's on it first.
     if (slot.power === 'off') return { ok: true, state: 'off', message: 'already off' };

@@ -214,8 +214,8 @@ export async function createCore(config: NoxioConfig, home: string, opts: CoreOp
   const page = (html: string) => (_req: unknown, res: http.ServerResponse) => {
     res.writeHead(200, {
       'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
-      'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:",
-      'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer',
+      'content-security-policy': "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data: blob:; frame-ancestors 'self'",
+      'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'no-referrer',
     });
     res.end(html);
   };
