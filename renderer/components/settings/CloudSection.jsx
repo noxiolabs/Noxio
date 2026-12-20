@@ -39,30 +39,20 @@ const PROVIDERS = [
 ];
 
 /**
- * Shows the provider's API key URL as copyable text.
- * Used in place of a clickable link because openExternal is not exposed
- * in the preload bridge.
+ * Shows the provider's API key URL with a button that opens it in the system browser.
  *
  * @param {{ url: string }} props
  */
 function ApiKeyUrlDisplay({ url }) {
-  const [copied, setCopied] = useState(false);
-
-  function handleCopy() {
-    navigator.clipboard.writeText(url).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  }
-
   return (
     <div className="flex items-center gap-2 mt-0.5">
       <span className="text-xs text-zinc-500 truncate max-w-xs">{url}</span>
       <button
-        onClick={handleCopy}
+        type="button"
+        onClick={() => window.electronAPI?.openExternal(url)}
         className="text-xs text-violet-400 hover:text-violet-300 flex-shrink-0"
       >
-        {copied ? 'Copied!' : 'Copy link →'}
+        Get a key →
       </button>
     </div>
   );

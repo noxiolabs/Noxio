@@ -136,6 +136,17 @@ const chatSlice = createSlice({
     },
 
     /**
+     * Renames a conversation. Blank titles are ignored.
+     * @param {{ id: string, title: string }} action.payload
+     */
+    renameConversation(state, action) {
+      const { id, title } = action.payload ?? {};
+      const trimmed = (title ?? '').trim();
+      const conv = state.conversations.find((c) => c.id === id);
+      if (conv && trimmed) conv.title = trimmed.slice(0, 100);
+    },
+
+    /**
      * Sets the selected model.
      */
     setSelectedModel(state, action) {
@@ -182,6 +193,7 @@ export const {
   appendStreamToken,
   finaliseStream,
   deleteConversation,
+  renameConversation,
   setSelectedModel,
   setForceCloud,
   setCloudProvider,

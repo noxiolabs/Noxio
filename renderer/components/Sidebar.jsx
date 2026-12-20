@@ -1,7 +1,7 @@
 /**
  * @file Sidebar.jsx
- * @description Left navigation sidebar. Switches between Chat, Create, Voice,
- * and Agent panels. Create / Voice / Agent are disabled until their phases ship.
+ * @description Left navigation sidebar. Switches between Chat and Create panels.
+ * Voice and Agent are hidden for the alpha.
  * Gaming Mode button (Phase 5) will pause AI services to free VRAM for games.
  * Settings gear button opens the SettingsOverlay on the Models section.
  */
@@ -13,8 +13,6 @@ import { openSettingsPanel } from '../store/slices/settings';
 const MODES = [
   { id: 'chat',   label: 'Chat',   Icon: ChatIcon   },
   { id: 'create', label: 'Create', Icon: CreateIcon },
-  { id: 'voice',  label: 'Voice',  Icon: VoiceIcon,  disabled: true },
-  { id: 'agent',  label: 'Agent',  Icon: AgentIcon,  disabled: true },
 ];
 
 /**
@@ -30,22 +28,13 @@ export default function Sidebar({ activeMode, onModeChange }) {
 
   return (
     <aside className="flex flex-col w-[60px] bg-[#0a0a0c] border-r border-zinc-800/60 py-3 gap-0.5 flex-shrink-0">
-      {MODES.map(({ id, label, Icon, disabled }) => (
+      {MODES.map(({ id, label, Icon }) => (
         <button
           key={id}
-          onClick={() => !disabled && onModeChange(id)}
-          disabled={disabled}
-          title={
-            disabled
-              ? id === 'voice' ? 'Voice — coming in a future release'
-              : id === 'agent' ? 'Agent — coming in a future release'
-              : `${label} — coming soon`
-              : label
-          }
+          onClick={() => onModeChange(id)}
+          title={label}
           className={`flex flex-col items-center justify-center py-3 mx-1.5 rounded-lg transition-colors ${
-            disabled
-              ? 'opacity-25 cursor-not-allowed text-zinc-500'
-              : activeMode === id
+            activeMode === id
               ? 'bg-violet-600/20 text-violet-400'
               : 'text-zinc-500 hover:text-zinc-300 hover:bg-zinc-800/50'
           }`}
@@ -95,25 +84,6 @@ function CreateIcon() {
       <rect x="3" y="3" width="18" height="18" rx="2" />
       <circle cx="8.5" cy="8.5" r="1.5" />
       <polyline points="21 15 16 10 5 21" />
-    </svg>
-  );
-}
-
-function VoiceIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
-      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-      <line x1="12" y1="19" x2="12" y2="23" />
-    </svg>
-  );
-}
-
-function AgentIcon() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-      <circle cx="12" cy="12" r="3" />
-      <path d="M12 2v3M12 19v3M4.22 4.22l2.12 2.12M17.66 17.66l2.12 2.12M2 12h3M19 12h3M4.22 19.78l2.12-2.12M17.66 6.34l2.12-2.12" />
     </svg>
   );
 }

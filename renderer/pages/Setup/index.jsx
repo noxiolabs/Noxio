@@ -29,12 +29,14 @@ import ReadyScreen from './ReadyScreen';
 
 const TOTAL_STEPS = 8;
 
-/** Progress dots shown between screens 1–6 (not on welcome/ready). */
+/** One dot per screen between Welcome and Ready, derived from TOTAL_STEPS. */
+const DOT_STEPS = Array.from({ length: TOTAL_STEPS - 2 }, (_, i) => i + 1);
+
 function ProgressDots({ step }) {
   if (step === 0 || step >= TOTAL_STEPS - 1) return null;
   return (
     <div className="flex justify-center pt-6 gap-2">
-      {[1, 2, 3, 4, 5, 6].map((i) => (
+      {DOT_STEPS.map((i) => (
         <div
           key={i}
           className={`w-1.5 h-1.5 rounded-full transition-colors duration-300 ${

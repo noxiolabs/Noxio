@@ -11,6 +11,7 @@ import {
   createConversation,
   setActiveConversation,
   deleteConversation,
+  renameConversation,
 } from '../../store/slices/chat';
 
 /** Relative date label — "Today", "Yesterday", or the date string. */
@@ -30,7 +31,19 @@ export default function ConversationSidebar() {
   const selectedModel  = useSelector((s) => s.chat.selectedModel);
   const streaming      = useSelector((s) => s.chat.streaming);
   const [confirmingDeleteId, setConfirmingDeleteId] = useState(null);
+  const [editingId, setEditingId] = useState(null);
+  const [draftTitle, setDraftTitle] = useState('');
   const confirmTimerRef = useRef(null);
+
+  function startRename(conv) {
+    setEditingId(conv.id);
+    setDraftTitle(conv.title);
+  }
+
+  function commitRename() {
+    if (editingId) dispatch(renameConversation({ id: editingId, title: draftTitle }));
+    setEditingId(null);
+  }
 
   // Auto-cancel pending delete confirm after 3 seconds
   useEffect(() => {
@@ -89,8 +102,30 @@ export default function ConversationSidebar() {
                   : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'
               }`}
             >
-              <div className="min-w-0">
-                <p className="text-xs truncate leading-snug">{conv.title}</p>
+              <div className="min-w-0 flex-1">
+                {editingId === conv.id ? (
+                  <input
+                    autoFocus
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    onClick={(e) => e.stopPropagation()}
+                    onBlur={commitRename}
+                    onKeyDown={(e) => {
+                      e.stopPropagation();
+                      if (e.key === 'Enter') commitRename();
+                      if (e.key === 'Escape') setEditingId(null);
+                    }}
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded px-1.5 py-0.5 text-xs text-zinc-100 outline-none focus:border-violet-500/60"
+                  />
+                ) : (
+                  <p
+                    className="text-xs truncate leading-snug"
+                    title="Double-click to rename"
+                    onDoubleClick={(e) => { e.stopPropagation(); startRename(conv); }}
+                  >
+                    {conv.title}
+                  </p>
+                )}
                 <p className="text-[10px] text-zinc-600 mt-0.5">{relativeDate(conv.createdAt)}</p>
               </div>
 

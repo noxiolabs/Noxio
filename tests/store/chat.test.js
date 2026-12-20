@@ -16,6 +16,7 @@ import reducer, {
   appendStreamToken,
   finaliseStream,
   deleteConversation,
+  renameConversation,
   setSelectedModel,
 } from '../../renderer/store/slices/chat';
 
@@ -225,5 +226,29 @@ describe('setSelectedModel', () => {
     let state = reducer(emptyState(), setSelectedModel('llama3:8b'));
     state = reducer(state, setSelectedModel(null));
     expect(state.selectedModel).toBeNull();
+  });
+});
+
+// ─── renameConversation ───────────────────────────────────────────────────────
+
+describe('renameConversation', () => {
+  it('sets a trimmed title', () => {
+    let state = stateWithConversation();
+    const id = state.conversations[0].id;
+    state = reducer(state, renameConversation({ id, title: '  My chat  ' }));
+    expect(state.conversations[0].title).toBe('My chat');
+  });
+
+  it('ignores blank titles', () => {
+    let state = stateWithConversation();
+    const id = state.conversations[0].id;
+    state = reducer(state, renameConversation({ id, title: '   ' }));
+    expect(state.conversations[0].title).toBe('New conversation');
+  });
+
+  it('ignores unknown ids', () => {
+    const before = stateWithConversation();
+    const after = reducer(before, renameConversation({ id: 'nope', title: 'X' }));
+    expect(after.conversations[0].title).toBe('New conversation');
   });
 });

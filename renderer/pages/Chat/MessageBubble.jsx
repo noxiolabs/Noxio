@@ -7,19 +7,37 @@
  * A blinking cursor is appended to the last assistant message while streaming.
  */
 
-import React from 'react';
+import React, { useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 /**
- * Syntax-highlighted code block for assistant messages.
+ * Syntax-highlighted code block for assistant messages, with a copy button.
  */
 function CodeBlock({ children, className }) {
   const lang = (className ?? '').replace('language-', '') || 'text';
+  const [copied, setCopied] = useState(false);
+
+  function handleCopy() {
+    const text = React.Children.toArray(children).join('').replace(/\n$/, '');
+    navigator.clipboard.writeText(text).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    }).catch(() => {});
+  }
+
   return (
     <div className="my-2 rounded-lg overflow-hidden border border-zinc-700/50">
       <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-800/80 border-b border-zinc-700/50">
         <span className="text-[10px] text-zinc-500 font-mono">{lang}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          title="Copy code"
+          className="text-[10px] text-zinc-500 hover:text-zinc-200 transition-colors"
+        >
+          {copied ? 'Copied' : 'Copy'}
+        </button>
       </div>
       <pre className="p-3 overflow-x-auto bg-zinc-900/80 text-sm">
         <code className="text-zinc-200 font-mono text-[13px] leading-relaxed">{children}</code>

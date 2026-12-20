@@ -246,6 +246,27 @@ contextBridge.exposeInMainWorld('electronAPI', {
   openSettings: (section) => ipcRenderer.invoke('open-settings', { section }),
 
   /**
+   * Opens an https URL in the user's default browser. Non-https URLs are rejected by main.
+   * @param {string} url
+   * @returns {Promise<{success: boolean}>}
+   */
+  openExternal: (url) => ipcRenderer.invoke('open-external', { url }),
+
+  /**
+   * Returns per-capability install status plus the install directory.
+   * @returns {Promise<{capabilities: Object<string, {installed: boolean, available: boolean}>, installDir: string|null}>}
+   */
+  getCapabilities: () => ipcRenderer.invoke('get-capabilities'),
+
+  /**
+   * Installs a capability after setup. Progress arrives via 'install-progress',
+   * errors via 'install-error', and per-service completion via 'install-service-complete'.
+   * @param {'chat'|'coding'|'image'} capability
+   * @returns {Promise<{success: boolean, error?: string}>}
+   */
+  installCapability: (capability) => ipcRenderer.invoke('install-additional-capability', { capability }),
+
+  /**
    * Sends the full conversation messages array to the LLM. Response tokens
    * arrive via 'stream-token' events, completion via 'stream-complete'.
    * A 'routing-decision' event fires before streaming begins, indicating which
@@ -306,10 +327,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * Only channels in VALID_RECEIVE_CHANNELS are permitted.
    * @param {string} channel
    * @param {Function} callback
+   * @returns {() => void} Unsubscribe function
    */
   on: (channel, callback) => {
-    if (!VALID_RECEIVE_CHANNELS.includes(channel)) return;
-    ipcRenderer.on(channel, (_event, ...args) => callback(...args));
+    if (!VALID_RECEIVE_CHANNELS.includes(channel)) return () => {};
+    const wrapped = (_event, ...args) => callback(...args);
+    ipcRenderer.on(channel, wrapped);
+    return () => ipcRenderer.removeListener(channel, wrapped);
   },
 
   /**

@@ -32,7 +32,7 @@
 
 'use strict';
 
-const { ipcMain, app, dialog } = require('electron');
+const { ipcMain, app, dialog, shell } = require('electron');
 const { execFile } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -1221,7 +1221,120 @@ function registerHandlers(mainWindow) {
     }
   });
 
+  // ─── Capability management (post-setup) ─────────────────────────────────
+
+  /** True while a post-setup capability install is running; blocks concurrent installs. */
+  let capabilityInstallRunning = false;
+
+  /**
+   * Returns install status per capability. Chat/coding are inferred from the Ollama
+   * model list (capabilities chosen in the wizard are not persisted in main).
+   * Voice is reported as unavailable until v0.2.
+   * @returns {Promise<{capabilities: Object, installDir: string|null, installing: boolean}>}
+   */
+  ipcMain.handle('get-capabilities', async () => {
+    try {
+      logger.info('IPC: get-capabilities');
+      const installedServices = store.get('settings.installedServices', {});
+      const models = await ollama.listModels().catch(() => []);
+      const names = models.map((m) => (typeof m === 'string' ? m : m.name) || '');
+      const hasCoder = names.some((n) => n.includes('coder'));
+      const hasChat  = names.some((n) => !n.includes('coder'));
+
+      return {
+        capabilities: {
+          chat:   { installed: hasChat,                          available: true  },
+          coding: { installed: hasCoder,                         available: true  },
+          image:  { installed: Boolean(installedServices.comfyui), available: true  },
+          voice:  { installed: false,                            available: false },
+        },
+        installDir: store.get('settings.installDir', null),
+        installing: capabilityInstallRunning,
+      };
+    } catch (err) {
+      logger.error(`IPC: get-capabilities failed — ${err.message}\n${err.stack}`);
+      return { error: err.message };
+    }
+  });
+
+  /**
+   * Installs a single capability after setup by re-running the installer for just
+   * that capability. The installer skips services already marked installed.
+   * Uses the VRAM-appropriate recommended model for chat/coding.
+   * @param {{ capability: 'chat'|'coding'|'image' }} payload
+   * @returns {Promise<{success: boolean, error?: string}>}
+   */
+  ipcMain.handle('install-additional-capability', async (_event, { capability } = {}) => {
+    logger.info(`IPC: install-additional-capability — ${capability}`);
+    if (!['chat', 'coding', 'image'].includes(capability)) {
+      return { success: false, error: `Unsupported capability: ${capability}` };
+    }
+    if (capabilityInstallRunning) {
+      return { success: false, error: 'Another install is already running' };
+    }
+    const installDir = store.get('settings.installDir', null);
+    if (!installDir) {
+      return { success: false, error: 'No install directory found — re-run setup' };
+    }
+
+    capabilityInstallRunning = true;
+    try {
+      const models = {};
+      if (capability !== 'image') {
+        const hardware = await scanHardware();
+        const rec = recommend(hardware.vramTier, [capability])[capability];
+        if (!rec?.model) return { success: false, error: 'No model fits this GPU — use a cloud provider instead' };
+        models[capability] = rec.model;
+      }
+
+      const result = await runInstallation({
+        capabilities: [capability],
+        models,
+        installDir,
+        installedServices: store.get('settings.installedServices', {}),
+        mainWindow,
+      });
+
+      if (result?.success && models[capability]) {
+        store.set(`settings.models.${capability}`, models[capability]);
+      }
+      if (result?.success && capability === 'image') {
+        processManager.setPersistedPaths(
+          store.get('settings.servicePaths', {}),
+          store.get('settings.installedServices', {}),
+        );
+      }
+      return { success: Boolean(result?.success) };
+    } catch (err) {
+      logger.error(`IPC: install-additional-capability failed — ${err.message}\n${err.stack}`);
+      return { success: false, error: err.message };
+    } finally {
+      capabilityInstallRunning = false;
+    }
+  });
+
   // ─── UI helpers ─────────────────────────────────────────────────────────
+
+  /**
+   * Opens an https URL in the user's default browser. Anything else is rejected
+   * so the renderer can't launch arbitrary protocols or local files.
+   * @param {{ url: string }} payload
+   * @returns {Promise<{success: boolean}>}
+   */
+  ipcMain.handle('open-external', async (_event, { url } = {}) => {
+    try {
+      const parsed = new URL(String(url));
+      if (parsed.protocol !== 'https:') {
+        logger.warn(`IPC: open-external rejected non-https URL "${url}"`);
+        return { success: false };
+      }
+      await shell.openExternal(parsed.toString());
+      return { success: true };
+    } catch (err) {
+      logger.error(`IPC: open-external failed — ${err.message}`);
+      return { success: false };
+    }
+  });
 
   /**
    * Opens the settings overlay on a specific section. Sends an event to the renderer

@@ -453,18 +453,15 @@ These are not yet fixed. Everything else from the 2026-03-25 audit has been reso
 
 | # | Priority | Finding | File |
 |---|---|---|---|
-| W3 | MEDIUM | Progress dots show 6 positions but `TOTAL_STEPS = 8`. | `renderer/pages/Setup/index.jsx` |
 | W6 | LOW | ModelsScreen JSDoc says "Screen 4", ReadyScreen says "Screen 6". Both are wrong. | `Setup/ModelsScreen.jsx`, `ReadyScreen.jsx` |
-| W7 | HIGH | No way to add capabilities post-wizard. Needs `install-additional-capability` IPC handler + "Manage capabilities" section in Settings. | `main/ipc/handlers.js`, `SettingsOverlay.jsx` |
-| S2 | MEDIUM | No Services/Capabilities section in Settings. Users can't see installed services or add new ones. | `renderer/components/SettingsOverlay.jsx` |
-| S3 | MEDIUM | `openExternal` not exposed in preload — API key URLs in CloudSection are plain text only. | `main/preload.js`, `CloudSection.jsx` |
 | S6 | MEDIUM | `settings.chat.contextWindow` persisted but `ollama.js` always uses hardcoded `num_ctx: 4096`. Setting has no effect. | `main/services/ollama.js`, `ChatSection.jsx` |
 | N4 | LOW | Settings gear always opens on Models tab. Should remember last active section. | `renderer/components/Sidebar.jsx` |
-| C5 | LOW | Code blocks in MessageBubble have no copy-to-clipboard button. | `Chat/MessageBubble.jsx` |
-| C6 | LOW | Conversations can't be renamed. Add inline double-click rename. | `Chat/ConversationSidebar.jsx` |
-| C7 | LOW | Cloud routing button in ChatInput has no label or tooltip. | `Chat/ChatInput.jsx` |
 | CR4 | LOW | Save image uses `<a>` tag hack. Should use native save dialog via `save-image` IPC. | `Create/ImageGallery.jsx` |
-| CR5 | LOW | No negative prompt field. Add expandable Advanced section. | `Create/index.jsx` |
+| CR5 | LOW | No negative prompt field. Blocked: every style routes through FLUX schnell at CFG 1.0, where negative prompts have no effect. Only worth adding alongside a real SDXL workflow. | `Create/index.jsx`, `main/services/comfyui.js` |
+
+**Resolved Dec 2026:** W3 (dots derived from `TOTAL_STEPS`), W7 + S2 (Settings → Capabilities, `get-capabilities` / `install-additional-capability` IPC), S3 (`open-external` IPC, https only), C5 (copy button), C6 (double-click rename), C7 (tooltips already present). Voice and Agent removed from the sidebar for the alpha. `electronAPI.on()` now returns an unsubscribe function.
+
+**Capability install notes:** main process doesn't persist wizard capabilities, so `get-capabilities` infers chat/coding from Ollama model names (`coder` substring) and image from `installedServices.comfyui`. `install-additional-capability` re-runs `runInstallation` for one capability (installed services are skipped) with the VRAM-recommended model, then refreshes process-manager paths.
 
 ---
 

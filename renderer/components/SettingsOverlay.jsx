@@ -18,8 +18,10 @@ import RoutingSection    from './settings/RoutingSection';
 import VoiceSection      from './settings/VoiceSection';
 import ChatSection       from './settings/ChatSection';
 import AppearanceSection from './settings/AppearanceSection';
+import ServicesSection   from './settings/ServicesSection';
 
 const SECTIONS = [
+  { key: 'services',   label: 'Capabilities' },
   { key: 'models',     label: 'Models'     },
   { key: 'cloud',      label: 'Cloud'      },
   { key: 'routing',    label: 'Routing'    },
@@ -36,6 +38,7 @@ const SECTIONS = [
  */
 function SectionContent({ section }) {
   switch (section) {
+    case 'services':   return <ServicesSection />;
     case 'models':     return <ModelsSection />;
     case 'cloud':      return <CloudSection />;
     case 'routing':    return <RoutingSection />;
